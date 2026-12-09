@@ -13,10 +13,9 @@
    （電子圍籬多邊形點位標註 GUI 工具，留在 Luxriot 專案，獨立維護）定義並寫出的。本專案目前這份
    `DWell.json` 是搬專案當天從 Luxriot 複製過來的最後一份資料；之後如果要用 `DWell_Plot.py`
    重新畫圍籬點位，一樣是在 `..\Luxriot` 那邊畫完存檔，再把 `DWell.json` 複製覆蓋到這裡。
-2. **`Build_Offline.py`** 打包離線安裝版時，會順便把 `DWell_Plot.py`（圍籬點位標註 GUI，讓現場人員
-   能就地調整警戒區，不用回開發機）一起打進 `Offline_VAS_DWell/`。這支程式的原始碼不在本專案裡，
-   `Build_Offline.py` 預設從 `../Luxriot/DWell_Plot.py` 讀取（可用 `--dwell-plot` 參數覆蓋路徑）。
-   `Build_Offline.py` 如果找不到 `..\Luxriot` 這個 sibling 目錄會印警告並略過這個檔案，不會中止打包。
+2. **可攜式打包工具（原 `Build_Offline.py`，已移除，見下方待辦）**：之後重寫時，打包離線安裝版會
+   順便把 `DWell_Plot.py`（圍籬點位標註 GUI，讓現場人員能就地調整警戒區，不用回開發機）一起打進產出
+   目錄。這支程式的原始碼不在本專案裡，要從 `../Luxriot/DWell_Plot.py` 讀取。
 
 ## 需要套件
 
@@ -37,8 +36,6 @@ pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0+cu1
   需求清單）、`電子圍籬分析.md`（最初的整體架構規格原文）、`dwell_py_開發指導方針.md`（`dwell.py`
   的詳細規格原文）
 - `SnapShot/`、`log/`：執行期輸出（警報快照、每日警報 log），gitignore，第一次執行自動建立
-- `Offline_Src/`：`Build_Offline.py` 的打包素材（可攜式 Python＋離線 wheels），gitignore，約 500MB
-- `Build_Offline.py`：打包「離線安裝版」可攜包，產出 `Offline_VAS_DWell/`（gitignore）
 
 **所有腳本都要在專案根目錄下執行**，例如 `python VAS_DWell.py`。設定檔/模型檔路徑都是相對於執行時的
 工作目錄，不是腳本檔案位置。
@@ -84,73 +81,22 @@ python VAS_DWell.py --modbus-port 5020     # 換 Modbus TCP 監聽埠號（預�
   切換 2x2~6x6 顯示方式（`/stream?grid=N`），選的格數超過目前 `--max-cameras` 啟動的攝影機數時多出來
   的格子畫空白，不是錯誤
 
-## Build_Offline.py — 打包「離線安裝版」可攜包
-
-在開發機（有網路、環境裝好）執行這一支，產出 `Offline_VAS_DWell/`（gitignore）。跟 Luxriot API
-工具箱那套「隨身碟直接執行」的做法不同：本系統要用 torch/ultralytics（上 GB）＋ GPU，所以**不從
-隨身碟執行**。複製到目標機器硬碟後，先執行一次 `0_安裝套件(第一次執行).bat`（用內附 `wheels/`
-離線安裝，不需要網路），之後才能用 `1_VAS電子圍籬偵測.bat` / `2_圍籬點位標註工具.bat`。
-
-```bash
-python Build_Offline.py                       # 產出 Offline_VAS_DWell/
-python Build_Offline.py --no-wheels            # 不複製 wheels/（省 258MB 與複製時間）
-python Build_Offline.py --overwrite-config     # 連目標既有設定檔一起覆蓋（預設保留）
-python Build_Offline.py --out E:\VAS_DWell     # 直接打到隨身碟/其他路徑
-python Build_Offline.py --dwell-plot "path\to\DWell_Plot.py"  # 覆蓋預設的 ../Luxriot/DWell_Plot.py
-```
-
-打包素材放在 `Offline_Src/`（gitignore，約 500MB，內容與重新產生方式見 `Offline_Src/README.txt`）：
-`Offline_Src/python`＝python.org 的 Windows embeddable package 3.12.10；
-`Offline_Src/wheels`＋`requirements.txt`＝離線安裝用的 .whl（含 torch CPU 版）。tkinter 不在素材裡，
-是打包時從本機完整版 CPython 3.12 複製（`--tk-from`，預設就是目前直譯器的 base prefix），給
-`DWell_Plot.py` 的 GUI 用。
-
-產出結構（根目錄只放使用者會碰的東西，程式都在 `app/` 底下）：
-
-```
-Offline_VAS_DWell/
-├── 0_安裝套件(第一次執行).bat   -> 從 wheels\ 離線安裝 Python 套件
-├── 1_VAS電子圍籬偵測.bat        -> app/VAS_DWell.py
-├── 2_圍籬點位標註工具.bat        -> app/DWell_Plot.py（來自 ..\Luxriot，見上方外部依賴關係）
-├── 9_自我檢查.bat               -> app/_selftest.py
-├── DWell.json / IP_RTSP2.txt    設定檔/資料（開發機沒有 IP_RTSP2.txt 時自動寫一份空白範本）
-├── requirements.txt / wheels\   離線安裝用
-├── yolov8n.pt
-├── 使用說明.txt
-├── SnapShot/ log/               輸出，第一次執行自動建立
-└── app/
-    ├── VAS_DWell.py、DWell_Plot.py、Module/*.py
-    ├── python/                  內建可攜式 Python 3.12（只帶 pip/setuptools，其餘套件靠
-    │                            0_安裝套件.bat 從 wheels/ 離線安裝）＋ tkinter/Tcl/Tk
-    ├── _run.bat                 所有根目錄 .bat 共用的啟動器
-    └── _selftest.py             自我檢查腳本
-```
-
-### 實作重點（沿用自原 Luxriot 專案的打包經驗）
-
-1. **embeddable Python 不會把腳本所在目錄加進 `sys.path`**：靠 `patch_pth()` 把 `..` 與 `..\Module`
-   （相對於 `app/python/`）補進 `._pth` 才能讓 `VAS_DWell.py` 找到 `Module/` 裡的子模組。
-2. **embeddable package 不含 tkinter**：`DWell_Plot.py` 的 GUI 需要，`add_tkinter()` 會從同版本
-   （3.12）的完整 CPython 安裝複製 `_tkinter.pyd` + `tcl86t.dll`/`tk86t.dll` + `Lib/tkinter` + `tcl/`，
-   `_run.bat` 另外設 `TCL_LIBRARY`/`TK_LIBRARY`。
-3. 重跑打包是安全的：`app/` 整個重建，但根目錄既有的設定檔與輸出目錄不動（要連設定檔一起蓋才加
-   `--overwrite-config`）。
-4. `9_自我檢查.bat` 是離線現場的第一道除錯手段：檢查 Python 版本、套件（ultralytics/flask/pymodbus
-   等）、`Module/` 之間的 import、tkinter、設定檔是否存在、當前目錄可不可寫，最後印通過/失敗數並以
-   exit code 回報。
-
 ## 已完成
 
 - 電子圍籬人形駐留偵測系統第一階段（4 台攝影機），已用真實攝影機跑通端對端 pipeline
   （20 秒以上無例外，2 支攝影機有真人被正確偵測+追蹤），`dwell.py` 7 項 pytest 全過；警報現在會同時
   print + 寫 log + 存快照（`SnapShot/`）+ 觸發內建 Modbus TCP Server 的 coil（`modbus_server.py`，
   已用 `pymodbus.client` 端對端驗證 set/reset 行為）
-- 2026-12-07：從 Luxriot 專案獨立出來，成為同層目錄的獨立專案；打包腳本從 Luxriot 的 `Build_USB.py`
-  拆出改寫成 `Build_Offline.py`，尚未在新專案重跑過一次完整打包驗證（見下方待辦）
+- 2026-12-07：從 Luxriot 專案獨立出來，成為同層目錄的獨立專案
+- 2026-12-09：建立 git repo（`github.com/nyquistfu-wls/VAS_DWell`）；移除尚未驗證過的
+  `Build_Offline.py` 與 `Offline_Src/`/`Offline_VAS_DWell/`（原從 Luxriot 的 `Build_USB.py` 拆出改寫，
+  但拆專案後還沒在新位置重跑驗證過）——先把核心功能全部做完、測過，才重新寫可攜式打包（portable）
+  工具，避免邊做功能邊維護一支還會變動的打包腳本
 
 ## 待辦
 
-- 在新專案位置重跑一次 `python Build_Offline.py`，確認 `Offline_VAS_DWell/` 產出正常、
-  `9_自我檢查.bat` 全過、跨專案讀取 `../Luxriot/DWell_Plot.py` 正常
 - 尚未實際驗證觸發過一次真實 `DwellEvent` 警報、尚未接過真實 PLC/SCADA、尚未在正式 GPU（4060 Ti）
   機器上測過 32 路全量負載，詳見 `MarkDown/VAS_DWell.md`
+- 等上述核心功能都做完、測過，再重新寫可攜式打包工具（取代舊的 `Build_Offline.py`）：產出離線安裝
+  可攜包、打包時從 `../Luxriot/DWell_Plot.py` 帶入圍籬點位標註 GUI，細節可參考本檔案舊版本的
+  「Build_Offline.py」章節（git log 裡找）
