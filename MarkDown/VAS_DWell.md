@@ -1,14 +1,15 @@
 # VAS_DWell.py
 ## 電子圍籬人形駐留偵測系統
 
-**狀態：第一階段（4 台攝影機）已用真實攝影機跑通端對端 pipeline**——
-`camera_reader → frame_queue → 批次 YOLO 偵測 → 逐路 dwell 判斷 → alarm/mosaic` 整條 pipeline 連續跑
-20 秒以上無例外，其中 2 支攝影機有真人被正確偵測並持續追蹤；`dwell.py` 7 項 pytest 全過；警報已驗證
-會同時 print + 寫 log + 存快照 + 觸發內建 Modbus TCP Server 的 coil。開發機 (GTX 1660 Ti) 已裝 CUDA 版
-torch，`--device cuda` 實測可正常用 GPU 跑推論。
+**狀態：第一階段（4 台攝影機）已用真實攝影機跑通端對端 pipeline，且已實際觸發並驗證過一次真實
+`DwellEvent` 警報**——`camera_reader → frame_queue → 批次 YOLO 偵測 → 逐路 dwell 判斷 →
+alarm/mosaic` 整條 pipeline 連續跑無例外，2 支以上攝影機有真人被正確偵測並持續追蹤；`dwell.py`
+7 項 pytest 全過；警報已驗證會同時 print + 寫 log + 存快照 + 觸發內建 Modbus TCP Server 的 coil。
+開發機 (GTX 1660 Ti) 已裝 CUDA 版 torch，`--device cuda` 實測可正常用 GPU 跑推論；離線安裝可攜包
+（見 `../CLAUDE.md`「離線安裝打包」一節）也已用這組 CUDA 版 torch 跑通 GPU 推論。
 
-尚未驗證：真的觸發過一次 `DwellEvent` 警報（測試當下沒人連續停留滿門檻秒數）、正式 4060 Ti 機器上跟
-EVO 同時運作的 GPU 資源競爭、32 路全量負載、真實 PLC/SCADA 讀取 Modbus coil。詳見第七節待辦。
+尚未驗證：正式 4060 Ti 機器上跟 EVO 同時運作的 GPU 資源競爭、32 路全量負載、真實 PLC/SCADA 讀取
+Modbus coil、4060 Ti 正式機實際驅動版本是否跟目前釘住的 cu126 build 相容。詳見第七節待辦。
 
 本文件是本專案的**唯一**架構總覽與現行規格文件。開發前的原始研究稿已移到
 [archive/](./archive/) 保留作歷史參考，不再更新，內容差異（例如判斷點、追蹤器選型的調整）已在
@@ -332,9 +333,9 @@ modbus」的邏輯（手動編輯 JSON 拿掉這個欄位時仍適用）。
 | 6 | `IP_RTSP2.txt` / `DWell.json` 帳密安全性 | 兩個檔案的 RTSP URL 都是明文帳密，需限制檔案權限、不可進版控（目前兩者皆已進版控，待檢討是否調整） |
 | 7 | 監看牆長寬比失真 | `cv2.resize` 直接縮放未保留原始比例，是否需改為 letterbox |
 | 8 | 「離開後短暫消失又出現」的容錯 | 目前規則是離開立即歸零；若要容錯需加 grace period，建議先跑通基本版再依實測誤報率決定 |
-| 9 | 真實 `DwellEvent` 觸發驗證 | 尚未實際等到一次真人連續停留滿門檻秒數觸發警報，需找時間站在鏡頭前實測 |
+| 9 | ~~真實 `DwellEvent` 觸發驗證~~ | ~~尚未實際等到一次真人連續停留滿門檻秒數觸發警報~~ → 已解決：2026-12-09 用離線安裝可攜包實測時真的觸發了一次，print + log + 快照三者都正常寫入 |
 | 10 | 32 路全量負載測試 | 尚未在正式 GPU（4060 Ti）機器上測過，見 [../CLAUDE.md](../CLAUDE.md) 待辦 |
-| 11 | 可攜式打包（portable）工具 | 原 `Build_Offline.py` 已移除，待上述核心功能全部做完、測過後重新寫，見 [../CLAUDE.md](../CLAUDE.md) 待辦 |
+| 11 | 4060 Ti 正式機驅動相容性 | 離線安裝包目前釘的是 cu126 build（跟開發機 GTX 1660 Ti 驗證過的組合一致），4060 Ti 正式機實際驅動版本還沒確認是否相容，見 `Offline_Src_VAS_DWell/README.txt` |
 | 12 | `VMS_Modbus.py` 定位未定 | 目前只是從 Luxriot 複製過來參考（模擬 VMS 端 server，跟本專案 `modbus_server.py` 角色不同），還沒決定要不要／怎麼改成對應測試 client |
 
 ---
@@ -343,8 +344,8 @@ modbus」的邏輯（手動編輯 JSON 拿掉這個欄位時仍適用）。
 
 1. ✅ 先以 4 台攝影機跑通，驗證 dwell 計時邏輯正確、無誤報——用
    `python VAS_DWell.py --max-cameras 4 --device cpu` 實際連線 4 支真實攝影機跑了 20 秒以上，
-   pipeline 無例外、2 支攝影機有真人被正確偵測+追蹤；**還沒真的等到一次 `DwellEvent` 觸發**
-   （測試當下沒人連續停留滿 `dwell_seconds`），需要找時間站在鏡頭前實測觸發與 `alarm.py` 的 log 輸出
+   pipeline 無例外、2 支攝影機有真人被正確偵測+追蹤；2026-12-09 用離線安裝可攜包（`--device cuda`）
+   實測時真的等到一次 `DwellEvent` 觸發，`alarm.py` 的 print + log + 快照輸出都正常
 2. ✅（部分）用 `nvidia-smi` 監控 VRAM / Compute 使用率，抓 batch size 上限——開發機
    (GTX 1660 Ti) 已裝 CUDA 版 torch（`cu126` build；驅動回報最高支援 CUDA 12.5，實測 cu126 仍可正常
    跑，`torch.cuda.is_available()` 為 True），`python VAS_DWell.py --device cuda` 實測可用 GPU 跑

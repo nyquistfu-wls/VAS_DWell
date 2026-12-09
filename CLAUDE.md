@@ -107,12 +107,26 @@ python VAS_DWell.py --modbus-port 5020     # 換 Modbus TCP 監聽埠號（預�
   原始研究稿/需求筆記移到 `MarkDown/archive/` 封存（程式碼架構審查後維持原狀，已是清晰的
   single-responsibility 模組劃分，不需要重構）
 
+## 離線安裝打包（在本專案目錄之外，上一層）
+
+2026-12-09 起恢復可攜式打包，但刻意放在本專案 `VAS_DWell/` 子目錄**之外**，跟
+`D:\Qsync\Python\網路設備搜尋\Luxriot` 同一層，不進本專案的 git repo：
+
+- `../Build_Offline_VAS_DWell.py`：打包腳本（取代舊的 `Build_Offline.py`，路徑改成從上一層讀
+  `VAS_DWell/` 底下的程式）
+- `../Offline_Src_VAS_DWell/`：打包素材（python.org embeddable 3.12.10 + wheels，獨立於
+  `..\Luxriot\Offline_Src`，不共用——因為 pymodbus 刻意釘在 3.6.9，新版 3.16.3 會把
+  `ModbusSlaveContext` 改名成 `ModbusDeviceContext` 導致 import 失敗）
+- `../VAS_DWell_離線安裝/`：打包產出，`9_自我檢查.bat`（`_selftest.py`）15 項全過，用打包出來的
+  可攜式 Python 實際跑過 `VAS_DWell.py --device cuda`，4 支真實攝影機中 2 支連線成功、
+  **第一次實際觸發並驗證了一次真實 `DwellEvent` 警報**（print + log + 快照三者都正常寫入）
+- 目前 wheels 裡的 torch 是 **CUDA cu126 版**（`torch==2.13.0+cu126`，跟開發機 GTX 1660 Ti
+  驗證過的組合一致），不是原設計的 CPU 版——因為目標正式機是 RTX 4060 Ti，需要 GPU 推論；
+  細節與「驅動版本跟開發機不同時要怎麼辦」見 `Offline_Src_VAS_DWell/README.txt`
+
 ## 待辦
 
-- 尚未實際驗證觸發過一次真實 `DwellEvent` 警報、尚未接過真實 PLC/SCADA、尚未在正式 GPU（4060 Ti）
-  機器上測過 32 路全量負載，詳見 `MarkDown/VAS_DWell.md`
+- 尚未接過真實 PLC/SCADA、尚未在正式 GPU（4060 Ti）機器上測過 32 路全量負載，也還沒確認 4060 Ti
+  那台機器實際的驅動版本是否跟 cu126 相容，詳見 `MarkDown/VAS_DWell.md`
 - `VMS_Modbus.py` 目前只是從 Luxriot 複製過來參考，還沒決定要不要／怎麼改成本專案
   `modbus_server.py` 的對應測試 client
-- 等上述核心功能都做完、測過，再重新寫可攜式打包工具（取代舊的 `Build_Offline.py`）：產出離線安裝
-  可攜包，`DWell_Plot.py` 已經在本專案根目錄，不用再像以前一樣打包時才去讀 `../Luxriot/DWell_Plot.py`；
-  細節可參考本檔案舊版本的「Build_Offline.py」章節（git log 裡找）
