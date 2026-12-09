@@ -28,6 +28,9 @@ mosaic_preview.jpg
 # Claude Code 本機專屬設定 (跟機器有關，不共用)
 .claude/settings.local.json
 
+# 本機開發用 venv (CUDA torch 等套件，體積大，各機器自行建立)
+vas/
+
 # OS / 編輯器產生的雜項檔案
 .DS_Store
 Thumbs.db
