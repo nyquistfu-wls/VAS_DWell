@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 電子圍籬人形駐留偵測系統——主程式：組裝 camera_reader / detector / alarm / mosaic_server，啟動整套 pipeline。
 #
-# 規格來源: MarkDown/VAS_DWell.md（架構總覽，內容整合自 電子圍籬分析.md 與 dwell_py_開發指導方針.md）
+# 規格來源: MarkDown/VAS_DWell.md（唯一現行架構總覽；開發前原始研究稿已封存於 MarkDown/archive/）
 #
 # 使用方式:
 #   python VAS_DWell.py                          # 讀 DWell.json，第一階段預設只取前 4 支攝影機

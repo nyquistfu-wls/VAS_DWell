@@ -18,10 +18,10 @@ Luxriot 那邊的版本仍是**權威來源 (source of truth)**，獨立維護�
    bit）：跟本專案 `Module/modbus_server.py`（`ModbusAlarmServer`）是不同角色——`VMS_Modbus.py`
    是「模擬被讀取的 server」，本專案自己的 `modbus_server.py` 本身也是 server（給外部 PLC/SCADA 讀），
    所以 `VMS_Modbus.py` 目前只是參考/對照用，不是本專案 Modbus 功能的測試 client。
-3. **本機尚缺 `IP_RTSP2.txt`**：`DWell_Plot.py` 預設讀這個清單來選擇要新增標註的攝影機來源，本專案
-   目前沒有這份檔案（Luxriot 那邊的 `IP_RTSP.txt` 是不同網段/mainstream 的測試清單，不能直接複製
-   套用）。要用 `DWell_Plot.py` 新增攝影機前，需要先手動建立一份內容是本專案攝影機 substream RTSP
-   URL 的 `IP_RTSP2.txt`。
+3. **`IP_RTSP2.txt`**：`DWell_Plot.py` 預設讀這個清單來選擇要新增標註的攝影機來源，內容是本專案
+   目前 4 支攝影機的 substream RTSP URL（跟 `DWell.json` 現有 key 一致）。Luxriot 那邊的
+   `IP_RTSP.txt` 是不同網段/mainstream 的測試清單，不能直接複製套用；之後新增攝影機時要手動把
+   新的 RTSP URL 加進這份清單。
 
 ## 需要套件
 
@@ -37,12 +37,14 @@ pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0+cu1
 ## 目錄結構
 
 - 專案根目錄：`VAS_DWell.py`（主程式）、`DWell.json`（唯一設定檔）、`yolov8n.pt`（模型權重）、
-  `DWell_Plot.py`／`VMS_Modbus.py`（獨立 GUI 小工具，從 `..\Luxriot` 複製，見上方外部依賴關係）
+  `DWell_Plot.py`／`VMS_Modbus.py`（獨立 GUI 小工具，從 `..\Luxriot` 複製，見上方外部依賴關係）、
+  `IP_RTSP2.txt`（`DWell_Plot.py` 的攝影機來源清單，見上方外部依賴關係第 3 點）
 - `Module/`：子功能模組 —— `camera_reader.py`、`detector.py`、`dwell.py`、`zone_loader.py`、
   `alarm.py`、`modbus_server.py`、`mosaic_server.py`、`test_dwell.py`
-- `MarkDown/`：`VAS_DWell.md`（總覽，含完整架構/規格/決策紀錄）、`VAS_DWell_Update.md`（逐次追加的
-  需求清單）、`電子圍籬分析.md`（最初的整體架構規格原文）、`dwell_py_開發指導方針.md`（`dwell.py`
-  的詳細規格原文）
+- `MarkDown/`：`VAS_DWell.md` 是**唯一**現行架構/規格總覽文件（2026-12-09 重整，含模組清單、
+  `dwell.py` 核心規格、設定檔格式、待辦）；`archive/` 底下是開發前的原始研究稿與需求筆記
+  （`電子圍籬分析.md`、`dwell_py_開發指導方針.md`、`VAS_DWell_Update.md`），內容已全部整合進
+  `VAS_DWell.md`，只留作歷史參考、不再更新
 - `SnapShot/`、`log/`：執行期輸出（警報快照、每日警報 log），gitignore，第一次執行自動建立
 
 **所有腳本都要在專案根目錄下執行**，例如 `python VAS_DWell.py`。設定檔/模型檔路徑都是相對於執行時的
@@ -100,14 +102,15 @@ python VAS_DWell.py --modbus-port 5020     # 換 Modbus TCP 監聽埠號（預�
   `Build_Offline.py` 與 `Offline_Src/`/`Offline_VAS_DWell/`（原從 Luxriot 的 `Build_USB.py` 拆出改寫，
   但拆專案後還沒在新位置重跑驗證過）——先把核心功能全部做完、測過，才重新寫可攜式打包（portable）
   工具，避免邊做功能邊維護一支還會變動的打包腳本；另外把 `DWell_Plot.py`／`VMS_Modbus.py` 從
-  `..\Luxriot` 複製一份到本專案方便就地測試（Luxriot 那邊仍是權威來源，見上方外部依賴關係）
+  `..\Luxriot` 複製一份到本專案方便就地測試（Luxriot 那邊仍是權威來源，見上方外部依賴關係）；
+  建立 `IP_RTSP2.txt`；重整 `MarkDown/` 文件結構——`VAS_DWell.md` 整理成唯一現行總覽，開發前的
+  原始研究稿/需求筆記移到 `MarkDown/archive/` 封存（程式碼架構審查後維持原狀，已是清晰的
+  single-responsibility 模組劃分，不需要重構）
 
 ## 待辦
 
 - 尚未實際驗證觸發過一次真實 `DwellEvent` 警報、尚未接過真實 PLC/SCADA、尚未在正式 GPU（4060 Ti）
   機器上測過 32 路全量負載，詳見 `MarkDown/VAS_DWell.md`
-- 本機還沒有 `IP_RTSP2.txt`，要用 `DWell_Plot.py` 新增攝影機標註前得先手動建一份（見上方外部依賴
-  關係第 3 點）
 - `VMS_Modbus.py` 目前只是從 Luxriot 複製過來參考，還沒決定要不要／怎麼改成本專案
   `modbus_server.py` 的對應測試 client
 - 等上述核心功能都做完、測過，再重新寫可攜式打包工具（取代舊的 `Build_Offline.py`）：產出離線安裝

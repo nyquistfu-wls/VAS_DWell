@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # VAS_DWell.py 內建的 Modbus TCP Server，供外部 PLC/SCADA 連進來讀取警報 coil 狀態。
 # 警報觸發時，對應攝影機 (DWell.json 裡的 modbus_address) 的 coil 短暫 set "1"，
-# 1 秒後自動 reset "0" (規格來源: Camera_Dwell.md)。
+# 1 秒後自動 reset "0" (規格來源: MarkDown/VAS_DWell.md 第二、九節)。
 #
 # 用 pymodbus 的 StartTcpServer 在背景執行緒跑 (內部是 asyncio.run，會佔用呼叫它的那個執行緒，
 # 所以只能丟進 daemon thread 跑，不能在主執行緒呼叫)。

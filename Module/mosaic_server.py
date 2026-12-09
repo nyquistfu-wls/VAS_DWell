@@ -3,9 +3,8 @@
 # 人形的即時停留秒數（讀 detector.py 的 BatchInferenceLoop 最新結果，不重新跑推論），並在頁面上方
 # 顯示 CPU/RAM/GPU 即時效能，方便邊看畫面邊確認資源負載。
 #
-# 規格來源: MarkDown/VAS_DWell.md 第三節（原始 32 路構想）、MarkDown/VAS_DWell_Update.md（2026-08-23
-# 新增：網頁上加下拉選單切換 2x2~6x6 顯示方式；同日格子尺寸曾短暫改成 320x240，後依指示改回
-# 640x480 並以「不修改子碼流尺寸」為原則——子碼流原始尺寸剛好是 640x480 時直接使用，不 resize）。
+# 規格來源: MarkDown/VAS_DWell.md 第三節——網頁上有下拉選單切換 2x2~6x6 顯示方式；格子固定
+# 640x480，以「不修改子碼流尺寸」為原則——子碼流原始尺寸剛好是 640x480 時直接使用，不 resize。
 #
 # 網格大小是每次請求 /stream 時才決定 (query string ?grid=N)，不影響 camera_reader 實際啟動了幾支
 # 攝影機 (那由 VAS_DWell.py --max-cameras 控制)——選的格數超過目前啟動的攝影機數時，多出來的格子

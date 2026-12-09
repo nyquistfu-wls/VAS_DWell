@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # 讀取 DWell.json，取得每路攝影機的警戒多邊形、線條樣式、停留門檻秒數、物件尺寸過濾範圍。
-# DWell.json 由既有的 DWell_Plot.py 產生 (見 Camera_Dwell.md / MarkDown/VAS_DWell.md 第五節)，
+# DWell.json 由既有的 DWell_Plot.py 產生 (見 MarkDown/VAS_DWell.md 第五、六節)，
 # key 是 RTSP URL (= camera_id)，點位是正規化比例座標 (0~1)，不受攝影機實際解析度影響。
 #
 # 支援熱重載：呼叫 check_reload() 會比對檔案 mtime，異動時才重新解析，不需重啟程式。

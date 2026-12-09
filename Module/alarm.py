@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # 警報通知模組——目前是簡化版本：印出 + 寫入每日 log 檔 + 存一張警報快照 + 觸發 modbus coil。
-# EVO 事件回寫、推播通知都還沒設計 (見 MarkDown/VAS_DWell.md 第七節待辦 #5)，先留這層介面，
+# EVO 事件回寫、推播通知都還沒設計 (見 MarkDown/VAS_DWell.md 第七節待辦 #4)，先留這層介面，
 # 之後要接 EVO API 或推播，只需要改 trigger() 內部實作，呼叫端 (VAS_DWell.py) 不用動。
 #
 # modbus_server 不為 None 且該路 zone 有設定 modbus_address 時，會呼叫
@@ -9,7 +9,7 @@
 # log 存放位置: {log_dir}/Alarm_log_{YYYY-MM-DD}.log，日期取事件實際發生的時間 (event.timestamp)，
 # 每天自動換一個新檔，不需要重啟程式；log_dir 不存在時會自動建立。
 #
-# 快照存放位置: {snapshot_dir}/Alarm_{ip}_{YYYYMMDD_HHMMSS}.jpg (規格來源: Camera_Dwell.md)，
+# 快照存放位置: {snapshot_dir}/Alarm_{ip}_{YYYYMMDD_HHMMSS}.jpg，
 # {ip} 從 camera_id (RTSP URL，含帳密) 用正規表示式抓出純 IP，避免帳密洩漏進檔名；
 # 呼叫端沒有可用影格 (frame=None，例如攝影機剛好斷線重連中) 時直接略過存檔，不當作錯誤。
 # 疊圖只畫在傳入 frame 的副本上，不會動到 camera_reader 持有的原始影格 (跟 mosaic_server.py 同慣例)。

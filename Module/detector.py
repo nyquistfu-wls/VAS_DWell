@@ -184,7 +184,7 @@ class BatchInferenceLoop:
 
             current_ids.add(track_id)
             # 判斷點用 bounding box 重心 (幾何中心)，而非腳底點：重心一出現在警戒區內就算數，立即開始計時
-            # (2026-08-23 依需求調整，原規格 電子圍籬分析.md/dwell_py_開發指導方針.md 用的是腳底中心點)
+            # (與開發前原始規格不同，原規格 MarkDown/archive/ 底下兩份文件用的是腳底中心點)
             center_point = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
             inside = cv2.pointPolygonTest(polygon, center_point, False) >= 0
 

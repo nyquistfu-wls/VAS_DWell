@@ -2,7 +2,7 @@
 # 停留計時判斷模組：根據「某人是否在警戒區內」的狀態序列，判斷是否已連續停留達門檻秒數。
 # 純邏輯，不依賴 cv2/YOLO/任何 I/O，可獨立單元測試 (見 test_dwell.py)。
 #
-# 規格來源: MarkDown/VAS_DWell.md 第四節 / MarkDown/dwell_py_開發指導方針.md
+# 規格來源: MarkDown/VAS_DWell.md 第四節 / MarkDown/archive/dwell_py_開發指導方針.md（已封存原始規格稿）
 #
 # 內部狀態一律用 (camera_id, track_id) 複合 key：32 路混批推論時不同攝影機的 YOLO track_id
 # 會重複編號，只用 track_id 當 key 會導致跨攝影機互相覆蓋。camera_id 在本專案中就是 RTSP URL
