@@ -1,0 +1,6 @@
+# 可供 DWell_Plot.py 選取標註的 RTSP URL 清單（格式：rtsp://user:pass@IP:port/path）
+# 本專案只用 substream（/Streaming/Channels/102），不要填 mainstream（.../101）
+rtsp://admin:wls3582755@192.168.0.231:554/Streaming/Channels/102
+rtsp://admin:wls3582755@192.168.0.232:554/Streaming/Channels/102
+rtsp://admin:wls3582755@192.168.0.235:554/Streaming/Channels/102
+rtsp://Admin123:Admin123@192.168.0.236:554/Streaming/Channels/102
