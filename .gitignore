@@ -1,0 +1,33 @@
+# Python 執行期快取
+__pycache__/
+*.pyc
+.pytest_cache/
+.vscode/
+
+# PyInstaller 打包產物 (build/ 中間檔、dist/ 內的 .exe)
+build/
+dist/
+
+# 模型權重 (ultralytics 首次執行自動下載，會重新產生，不需進版控)
+*.pt
+
+# 執行期輸出目錄，非原始碼
+SnapShot/
+log/
+
+# Build_Offline.py 產出的可攜包 (內含可攜式 Python、wheels，都是可重新產生的二進位檔)
+Offline_VAS_DWell/
+
+# Build_Offline.py 的打包素材 (可攜式 Python + 離線安裝用 pip wheel 檔，二進位檔，
+# 可重新下載產生，見 Offline_Src/README.txt)
+Offline_Src/
+
+# 暫存/測試截圖產物
+mosaic_preview.jpg
+
+# Claude Code 本機專屬設定 (跟機器有關，不共用)
+.claude/settings.local.json
+
+# OS / 編輯器產生的雜項檔案
+.DS_Store
+Thumbs.db
