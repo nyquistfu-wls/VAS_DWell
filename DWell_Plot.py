@@ -40,6 +40,8 @@ DEFAULT_LINE_COLOR = (0, 255, 0)  # RGB，存檔與色彩選擇器都用 RGB
 DEFAULT_LINE_WIDTH = 2
 DEFAULT_DWELL_SECONDS = 5.0
 DEFAULT_OBJECT_SIZE = {"min_w": 20, "min_h": 20, "max_w": 300, "max_h": 300}
+DEFAULT_CUMULATIVE_WINDOW_SECONDS = 60.0
+DEFAULT_OCCLUSION_GRACE_SECONDS = 3.0
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
@@ -306,8 +308,29 @@ class DWellApp:
             row=4, column=1, sticky="w", padx=(6, 0)
         )
 
+        # 累積停留規則 (選填，留空=停用，只用上面的連續停留秒數判斷)：在累積窗口秒數的滑動窗口內，
+        # 在警戒區內的時間總和達到累積停留秒數就算警報，不要求連續——人形短暫離開/被遮擋也還是算同一段
+        # 累積 (見 Module/dwell.py、MarkDown/VAS_DWell.md 第四節)。
+        tk.Label(grid, text="累積停留秒數 (留空=停用):").grid(row=5, column=0, sticky="e", pady=3)
+        self.var_cumulative_seconds = tk.StringVar(value="")
+        tk.Entry(grid, width=8, textvariable=self.var_cumulative_seconds).grid(
+            row=5, column=1, sticky="w", padx=(6, 0)
+        )
+
+        tk.Label(grid, text="累積窗口秒數:").grid(row=6, column=0, sticky="e", pady=3)
+        self.var_cumulative_window_seconds = tk.StringVar(value=str(DEFAULT_CUMULATIVE_WINDOW_SECONDS))
+        tk.Entry(grid, width=8, textvariable=self.var_cumulative_window_seconds).grid(
+            row=6, column=1, sticky="w", padx=(6, 0)
+        )
+
+        tk.Label(grid, text="遮擋容忍秒數:").grid(row=7, column=0, sticky="e", pady=3)
+        self.var_occlusion_grace_seconds = tk.StringVar(value=str(DEFAULT_OCCLUSION_GRACE_SECONDS))
+        tk.Entry(grid, width=8, textvariable=self.var_occlusion_grace_seconds).grid(
+            row=7, column=1, sticky="w", padx=(6, 0)
+        )
+
         self.btn_drag_size = tk.Button(grid, text="用滑鼠拖曳設定大小範圍", command=self._on_toggle_size_drag)
-        self.btn_drag_size.grid(row=5, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        self.btn_drag_size.grid(row=8, column=0, columnspan=4, sticky="we", pady=(6, 0))
 
         btn_row = tk.Frame(parent)
         btn_row.pack(fill="x", padx=8, pady=(0, 8))
@@ -383,6 +406,14 @@ class DWellApp:
             self.var_max_h.set(str(obj.get("max_h", DEFAULT_OBJECT_SIZE["max_h"])))
             modbus_address = entry.get("modbus_address", DEFAULT_MODBUS_ADDRESS)
             self.var_modbus_address.set(str(modbus_address))
+            cumulative_seconds = entry.get("cumulative_seconds")
+            self.var_cumulative_seconds.set("" if cumulative_seconds is None else str(cumulative_seconds))
+            self.var_cumulative_window_seconds.set(
+                str(entry.get("cumulative_window_seconds", DEFAULT_CUMULATIVE_WINDOW_SECONDS))
+            )
+            self.var_occlusion_grace_seconds.set(
+                str(entry.get("occlusion_grace_seconds", DEFAULT_OCCLUSION_GRACE_SECONDS))
+            )
         else:
             self.points = []
             self.line_color = DEFAULT_LINE_COLOR
@@ -393,6 +424,9 @@ class DWellApp:
             self.var_max_w.set(str(DEFAULT_OBJECT_SIZE["max_w"]))
             self.var_max_h.set(str(DEFAULT_OBJECT_SIZE["max_h"]))
             self.var_modbus_address.set(str(DEFAULT_MODBUS_ADDRESS))
+            self.var_cumulative_seconds.set("")
+            self.var_cumulative_window_seconds.set(str(DEFAULT_CUMULATIVE_WINDOW_SECONDS))
+            self.var_occlusion_grace_seconds.set(str(DEFAULT_OCCLUSION_GRACE_SECONDS))
         self._update_color_swatch()
         self._refresh_listbox()
 
@@ -432,8 +466,29 @@ class DWellApp:
             messagebox.showerror("輸入錯誤", "Modbus Address 不可為負數")
             return
 
+        # 累積停留規則：留空=停用 (寫入 null，zone_loader.py 讀到 None 視為停用，只用連續規則)。
+        raw_cumulative = self.var_cumulative_seconds.get().strip()
+        try:
+            cumulative_seconds = float(raw_cumulative) if raw_cumulative else None
+            cumulative_window_seconds = float(self.var_cumulative_window_seconds.get())
+            occlusion_grace_seconds = float(self.var_occlusion_grace_seconds.get())
+        except (ValueError, tk.TclError):
+            messagebox.showerror("輸入錯誤", "累積停留秒數/累積窗口秒數/遮擋容忍秒數請輸入數字，累積停留秒數可留空")
+            return
+        if cumulative_seconds is not None and cumulative_seconds <= 0:
+            messagebox.showerror("輸入錯誤", "累積停留秒數必須大於 0，或留空停用")
+            return
+        if cumulative_window_seconds <= 0:
+            messagebox.showerror("輸入錯誤", "累積窗口秒數必須大於 0")
+            return
+        if occlusion_grace_seconds < 0:
+            messagebox.showerror("輸入錯誤", "遮擋容忍秒數不可為負數")
+            return
+
         # 軟性檢查：資料格式沒錯，但可能不完整/不合理，列出建議讓使用者自行決定是否仍要儲存。
-        suggestions = self._collect_save_suggestions(dwell_seconds, min_w, min_h, modbus_address)
+        suggestions = self._collect_save_suggestions(
+            dwell_seconds, min_w, min_h, modbus_address, cumulative_seconds, cumulative_window_seconds
+        )
         if suggestions:
             msg = "發現以下建議事項：\n\n" + "\n".join(f"• {s}" for s in suggestions) + "\n\n仍要儲存嗎？"
             if not messagebox.askyesno("儲存前檢查", msg):
@@ -447,6 +502,9 @@ class DWellApp:
             "dwell_seconds": dwell_seconds,
             "object_size": {"min_w": min_w, "min_h": min_h, "max_w": max_w, "max_h": max_h},
             "modbus_address": modbus_address,
+            "cumulative_seconds": cumulative_seconds,
+            "cumulative_window_seconds": cumulative_window_seconds,
+            "occlusion_grace_seconds": occlusion_grace_seconds,
         }
         try:
             save_dwell_data(DWELL_JSON, self.dwell_data)
@@ -455,7 +513,9 @@ class DWellApp:
             return
         messagebox.showinfo("儲存成功", f"已更新 {self.current_url} 的資料\n寫入 {DWELL_JSON}")
 
-    def _collect_save_suggestions(self, dwell_seconds, min_w, min_h, modbus_address):
+    def _collect_save_suggestions(
+        self, dwell_seconds, min_w, min_h, modbus_address, cumulative_seconds, cumulative_window_seconds
+    ):
         """存檔前的完整性/合理性檢查，回傳建議文字清單 (格式錯誤已在呼叫端擋下，這裡只挑不合理但
         不算錯誤的情況，例如點位不足、秒數為 0、物件尺寸下限為 0、modbus address 跟其他攝影機撞號)。"""
         suggestions = []
@@ -465,6 +525,11 @@ class DWellApp:
             suggestions.append(f"停留秒數為 {dwell_seconds}，建議設定大於 0 的數值")
         if min_w <= 0 or min_h <= 0:
             suggestions.append("物件尺寸下限含 0，可能把雜訊誤判成人形，建議設定合理下限")
+        if cumulative_seconds is not None and cumulative_seconds > cumulative_window_seconds:
+            suggestions.append(
+                f"累積停留秒數 ({cumulative_seconds}) 大於累積窗口秒數 ({cumulative_window_seconds})，"
+                "窗口內永遠不可能累積到這麼多，累積規則實質上等於永遠不會觸發"
+            )
 
         dup_cameras = [
             url

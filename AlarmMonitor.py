@@ -27,6 +27,7 @@ import argparse
 import datetime
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -40,6 +41,7 @@ from PIL import Image, ImageTk
 
 LOG_DIR = "log"
 SNAPSHOT_DIR = "SnapShot"
+CAPTURE_DIR = "Capture"
 POLL_INTERVAL_MS = 1000
 MAX_ROWS = 500
 THUMB_MAX_W = 480
@@ -200,6 +202,33 @@ class AlarmMonitor:
         ttk.Button(toolbar, text="結束所有程式", command=self._on_shutdown_clicked).pack(
             side="left", padx=(8, 0)
         )
+
+        if self.enable_stream:
+            ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=10)
+
+            ttk.Label(toolbar, text="顯示方式:").pack(side="left")
+            self.grid_var = tk.StringVar(value=DEFAULT_GRID_CHOICE)
+            grid_combo = ttk.Combobox(
+                toolbar, textvariable=self.grid_var, values=GRID_CHOICES, state="readonly", width=6
+            )
+            grid_combo.pack(side="left", padx=(4, 12))
+            grid_combo.bind("<<ComboboxSelected>>", lambda _e: self._start_stream(self.grid_var.get()))
+
+            ttk.Label(toolbar, text="攝影機:").pack(side="left")
+            self.camera_var = tk.StringVar(value="(讀取中...)")
+            self.camera_combo = ttk.Combobox(
+                toolbar, textvariable=self.camera_var, values=["(讀取中...)"], state="readonly", width=18
+            )
+            self.camera_combo.pack(side="left", padx=(4, 12))
+            self.camera_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_camera_change())
+
+            ttk.Button(toolbar, text="擷圖", command=self._on_capture_clicked).pack(
+                side="left", padx=(0, 12)
+            )
+
+            self.stream_status_var = tk.StringVar(value="連線中...")
+            ttk.Label(toolbar, textvariable=self.stream_status_var).pack(side="left")
+
         self.control_status_var = tk.StringVar(value="")
         ttk.Label(toolbar, textvariable=self.control_status_var, foreground="#666").pack(
             side="left", padx=(12, 0)
@@ -283,29 +312,10 @@ class AlarmMonitor:
             ).pack(fill="both", expand=True, padx=8, pady=8)
             return
 
-        top = ttk.Frame(parent)
-        top.pack(fill="x", padx=8, pady=8)
-        ttk.Label(top, text="顯示方式:").pack(side="left")
-        self.grid_var = tk.StringVar(value=DEFAULT_GRID_CHOICE)
-        grid_combo = ttk.Combobox(
-            top, textvariable=self.grid_var, values=GRID_CHOICES, state="readonly", width=6
-        )
-        grid_combo.pack(side="left", padx=(4, 12))
-        grid_combo.bind("<<ComboboxSelected>>", lambda _e: self._start_stream(self.grid_var.get()))
-
-        ttk.Label(top, text="攝影機:").pack(side="left")
-        self.camera_var = tk.StringVar(value="(讀取中...)")
-        self.camera_combo = ttk.Combobox(
-            top, textvariable=self.camera_var, values=["(讀取中...)"], state="readonly", width=18
-        )
-        self.camera_combo.pack(side="left", padx=(4, 12))
-        self.camera_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_camera_change())
-
-        self.stream_status_var = tk.StringVar(value="連線中...")
-        ttk.Label(top, textvariable=self.stream_status_var).pack(side="left")
-
+        # 顯示方式/攝影機下拉選單、擷圖按鈕都在 __init__ 裡跟工具列的「重新載入設定」「結束所有
+        # 程式」放同一列（不管目前切到哪個分頁都看得到），這裡只放實際顯示畫面的區域。
         self.stream_label = ttk.Label(parent, anchor="center", background="black")
-        self.stream_label.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.stream_label.pack(fill="both", expand=True, padx=8, pady=8)
 
     def _stream_url(self, grid_choice: str) -> str:
         grid_n = grid_choice.split("x")[0]
@@ -357,6 +367,30 @@ class AlarmMonitor:
         self.grid_var.set("1x1")
         self._start_stream("1x1")
 
+    def _on_capture_clicked(self) -> None:
+        # 直接存 _MjpegClient 收到的原始 JPEG bytes（已經是 mosaic_server 疊好多邊形/框線/停留秒數
+        # 的畫面），不經過 PIL 重新編碼，省事也不會有二次壓縮的畫質損失。
+        client = self._mjpeg_client
+        jpg = client.latest_jpeg() if client is not None else None
+        if jpg is None:
+            messagebox.showwarning("擷圖", "目前沒有收到任何監看畫面，請稍後再試一次。")
+            return
+        capture_dir = Path(CAPTURE_DIR)
+        try:
+            capture_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            messagebox.showerror("擷圖失敗", f"無法建立 {capture_dir}：{e}")
+            return
+        filename = f"Capture_{self.grid_var.get()}_{datetime.datetime.now():%Y%m%d_%H%M%S}.jpg"
+        path = capture_dir / filename
+        try:
+            path.write_bytes(jpg)
+        except OSError as e:
+            messagebox.showerror("擷圖失敗", f"無法寫入 {path}：{e}")
+            return
+        self.control_status_var.set(f"已擷圖: {path}")
+        self.root.after(4000, lambda: self.control_status_var.set(""))
+
     def _poll_stream(self) -> None:
         if self._closed:
             return
@@ -389,6 +423,11 @@ class AlarmMonitor:
         self.tree.column("dwell", width=90, anchor="center")
         self.tree.pack(fill="x", padx=8, pady=(8, 4))
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Double-1>", self._on_row_double_click)
+
+        ttk.Label(parent, text="雙擊清單項目可用系統預設看圖軟體開啟完整原圖", foreground="#888").pack(
+            anchor="w", padx=8
+        )
 
         self.thumb_label = ttk.Label(parent, text="（尚無警報）", anchor="center")
         self.thumb_label.pack(fill="both", expand=True, padx=8, pady=(4, 8))
@@ -470,6 +509,19 @@ class AlarmMonitor:
         if not selected:
             return
         self._show_thumbnail(self._snapshot_by_row.get(selected[0], Path()))
+
+    def _on_row_double_click(self, _event) -> None:
+        selected = self.tree.selection()
+        if not selected:
+            return
+        path = self._snapshot_by_row.get(selected[0])
+        if path is None or not path.exists():
+            messagebox.showwarning("開啟照片", "找不到對應的快照檔案。")
+            return
+        try:
+            os.startfile(path)  # noqa: S606 - 本專案只跑在 Windows，直接用系統關聯程式開啟
+        except OSError as e:
+            messagebox.showerror("開啟照片失敗", f"無法開啟 {path}：{e}")
 
     def _show_thumbnail(self, path: Path, _retried: bool = False) -> None:
         if self._closed:

@@ -70,28 +70,64 @@ class BatchInferenceLoop:
         device: str | None = None,
         batch_size: int = 16,
         batch_timeout: float = 0.125,
+        half: bool = False,
+        max_vram_fraction: float | None = None,
+        cpu_threads: int | None = None,
     ):
         self.zone_loader = zone_loader
         # 限制實際要建立 tracker 的攝影機範圍 (例如第一階段只跑 DWell.json 前 4 支)；
         # None 表示不限制，跟著 zone_loader 目前的完整清單走。
         self._active_camera_ids = None if active_camera_ids is None else set(active_camera_ids)
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        # FP16 只有 GPU 推論才有意義 (cpu 上 half tensor 反而會變慢/報錯)，device=cpu 時強制忽略。
+        self.half = half and self.device != "cpu"
+
+        if self.device != "cpu":
+            if max_vram_fraction is not None:
+                # 限制這個行程最多能用該顯卡多少比例的 VRAM，避免同一張卡還有其他服務在跑時被吃滿；
+                # 只影響 PyTorch 自己的 allocator，不影響其他行程已經占用的部分。
+                torch.cuda.set_per_process_memory_fraction(max_vram_fraction)
+        elif cpu_threads is not None:
+            # 只有真的用 CPU 推論時才限制執行緒數，避免 32 路同時跑把所有核心佔滿、拖累其他程式。
+            torch.set_num_threads(cpu_threads)
+            cv2.setNumThreads(cpu_threads)
+
         self.model = YOLO(model_path)
         self.model.to(self.device)
+        if self.half:
+            self.model.half()
         self.batch_size = batch_size
         self.batch_timeout = batch_timeout
 
         self._byte_trackers: dict[str, BYTETracker] = {}
         self._dwell_trackers: dict[str, DwellTracker] = {}
-        self._dwell_thresholds: dict[str, float] = {}  # 記錄各路目前套用的 dwell_seconds，偵測熱重載時是否變動
+        # 記錄各路目前套用的停留門檻組合 (連續+累積+窗口+容忍秒數)，偵測熱重載時這幾個欄位是否變動。
+        self._dwell_params: dict[str, tuple] = {}
         self._latest_tracks: dict[str, list[TrackSnapshot]] = {}
         self._tracks_lock = threading.Lock()
         self.sync_cameras()
 
+    @staticmethod
+    def _dwell_params_of(zone) -> tuple:
+        return (
+            zone.dwell_seconds,
+            zone.cumulative_seconds,
+            zone.cumulative_window_seconds,
+            zone.occlusion_grace_seconds,
+        )
+
+    def _make_dwell_tracker(self, zone) -> DwellTracker:
+        return DwellTracker(
+            dwell_threshold_sec=zone.dwell_seconds,
+            cumulative_threshold_sec=zone.cumulative_seconds,
+            cumulative_window_sec=zone.cumulative_window_seconds,
+            occlusion_grace_sec=zone.occlusion_grace_seconds,
+        )
+
     def sync_cameras(self) -> None:
         """依 zone_loader 目前的攝影機清單 (交集 active_camera_ids 範圍限制)，新增/移除各自獨立的
-        byte/dwell tracker；既有攝影機若 dwell_seconds 熱重載後變了，也會換一個新門檻的 DwellTracker
-        (會遺失該路目前進行中的計時狀態，這是換門檻本來就預期的副作用)。"""
+        byte/dwell tracker；既有攝影機若停留門檻熱重載後變了 (連續/累積/窗口/容忍秒數任一個)，
+        也會換一個新門檻的 DwellTracker (會遺失該路目前進行中的計時狀態，這是換門檻本來就預期的副作用)。"""
         active = set(self.zone_loader.camera_ids())
         if self._active_camera_ids is not None:
             active &= self._active_camera_ids
@@ -99,19 +135,19 @@ class BatchInferenceLoop:
         for cid in active - self._byte_trackers.keys():
             self._byte_trackers[cid] = _make_tracker()
             zone = self.zone_loader.get(cid)
-            self._dwell_trackers[cid] = DwellTracker(dwell_threshold_sec=zone.dwell_seconds)
-            self._dwell_thresholds[cid] = zone.dwell_seconds
+            self._dwell_trackers[cid] = self._make_dwell_tracker(zone)
+            self._dwell_params[cid] = self._dwell_params_of(zone)
 
         for cid in active & self._byte_trackers.keys():
             zone = self.zone_loader.get(cid)
-            if zone is not None and zone.dwell_seconds != self._dwell_thresholds.get(cid):
-                self._dwell_trackers[cid] = DwellTracker(dwell_threshold_sec=zone.dwell_seconds)
-                self._dwell_thresholds[cid] = zone.dwell_seconds
+            if zone is not None and self._dwell_params_of(zone) != self._dwell_params.get(cid):
+                self._dwell_trackers[cid] = self._make_dwell_tracker(zone)
+                self._dwell_params[cid] = self._dwell_params_of(zone)
 
         for cid in self._byte_trackers.keys() - active:
             del self._byte_trackers[cid]
             del self._dwell_trackers[cid]
-            self._dwell_thresholds.pop(cid, None)
+            self._dwell_params.pop(cid, None)
             with self._tracks_lock:
                 self._latest_tracks.pop(cid, None)
 
@@ -165,7 +201,7 @@ class BatchInferenceLoop:
 
         events: list[DwellEvent] = []
         if len(tracks) == 0:
-            dwell_tracker.cleanup_missing(camera_id, set())
+            dwell_tracker.cleanup_missing(camera_id, set(), timestamp)
             with self._tracks_lock:
                 self._latest_tracks[camera_id] = []
             return events
@@ -199,11 +235,11 @@ class BatchInferenceLoop:
                     bbox=(float(x1), float(y1), float(x2), float(y2)),
                     inside=inside,
                     dwell_time=dwell_time,
-                    alarmed=dwell_time >= zone.dwell_seconds,
+                    alarmed=dwell_tracker.is_alarmed(camera_id, track_id),
                 )
             )
 
-        dwell_tracker.cleanup_missing(camera_id, current_ids)
+        dwell_tracker.cleanup_missing(camera_id, current_ids, timestamp)
         with self._tracks_lock:
             self._latest_tracks[camera_id] = snapshots
         return events

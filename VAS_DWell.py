@@ -9,9 +9,14 @@
 #   python VAS_DWell.py --max-cameras 32          # 正式規模時解除 4 支的階段限制
 #   python VAS_DWell.py --no-mosaic                # 不啟動監看牆
 #   python VAS_DWell.py --device cuda              # 指定推論裝置 (預設自動偵測 GPU)
+#   python VAS_DWell.py --half --max-vram-fraction 0.5   # GPU FP16 + 限制最多用一半 VRAM
+#   python VAS_DWell.py --device cpu --cpu-threads 4     # CPU 模式限制執行緒數
+#   python VAS_DWell.py --batch-size 8 --batch-timeout 0.25   # 調批次大小/等待逾時
 #   python VAS_DWell.py --no-modbus                # 不啟動內建 Modbus TCP Server
 #   python VAS_DWell.py --no-gui                    # 不自動開啟警報監看視窗 (AlarmMonitor.py)
 #   python VAS_DWell.py --snapshot-dir X --log-dir Y --modbus-port 5020   # 改警報相關輸出位置
+#   python VAS_DWell.py --health-log-interval 30   # 系統健康度 log 改每 30 秒記一筆 (預設 60 秒)
+#   python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
 #
 # 預設會自動把 AlarmMonitor.py (專案根目錄，獨立 tkinter 視窗) 當子行程啟動，輪詢 log/快照目錄即時
 # 顯示警報清單+最新快照縮圖，方便在 Windows 上不用盯著命令列視窗監看；--no-gui 可關閉這個行為。
@@ -48,6 +53,7 @@ import alarm  # noqa: E402
 import mosaic_server  # noqa: E402
 from camera_reader import CameraReaderPool  # noqa: E402
 from detector import BatchInferenceLoop  # noqa: E402
+from health_logger import HealthLogger  # noqa: E402
 from modbus_server import DEFAULT_HOST as MODBUS_DEFAULT_HOST  # noqa: E402
 from modbus_server import DEFAULT_PORT as MODBUS_DEFAULT_PORT  # noqa: E402
 from modbus_server import ModbusAlarmServer  # noqa: E402
@@ -129,6 +135,30 @@ def main() -> None:
         help=f"最多啟動幾支攝影機 (預設: {DEFAULT_PHASE1_MAX_CAMERAS}，第一階段驗證用；正式上線改成 32)",
     )
     parser.add_argument("--device", default=None, help="推論裝置，預設自動偵測 (cuda 優先，否則 cpu)")
+    parser.add_argument(
+        "--batch-size", type=int, default=16, help="每輪推論最多湊幾支攝影機的影格一起跑 (預設: 16)"
+    )
+    parser.add_argument(
+        "--batch-timeout",
+        type=float,
+        default=0.125,
+        help="湊 batch 最多等幾秒，影格不夠時逾時就先跑 (預設: 0.125)",
+    )
+    parser.add_argument(
+        "--half", action="store_true", help="GPU 推論用 FP16 半精度，省顯存、通常也較快 (僅 cuda 裝置有效)"
+    )
+    parser.add_argument(
+        "--max-vram-fraction",
+        type=float,
+        default=None,
+        help="限制這個行程最多用該顯卡多少比例的 VRAM，例如 0.5 代表最多一半 (僅 cuda 裝置有效，預設不限制)",
+    )
+    parser.add_argument(
+        "--cpu-threads",
+        type=int,
+        default=None,
+        help="限制 CPU 推論用的執行緒數，避免佔滿所有核心 (僅 --device cpu 時有效，預設不限制)",
+    )
     parser.add_argument("--target-fps", type=float, default=8.0, help="每路攝影機抓幀節流 FPS (預設: 8)")
     parser.add_argument("--no-mosaic", action="store_true", help="不啟動監看牆 (Flask + MJPEG)")
     parser.add_argument("--mosaic-port", type=int, default=5000, help="監看牆網頁埠號 (預設: 5000)")
@@ -155,6 +185,15 @@ def main() -> None:
     parser.add_argument(
         "--no-gui", action="store_true", help="不自動開啟警報監看視窗 (AlarmMonitor.py)"
     )
+    parser.add_argument(
+        "--health-log-interval",
+        type=float,
+        default=60.0,
+        help="系統健康度 (CPU/RAM/GPU/VRAM/網路流量/攝影機連線數) 記錄間隔秒數 (預設: 60)",
+    )
+    parser.add_argument(
+        "--no-health-log", action="store_true", help="不記錄系統健康度 log (log/Health_log_{日期}.csv)"
+    )
     args = parser.parse_args()
 
     try:
@@ -165,6 +204,14 @@ def main() -> None:
 
     if args.target_fps <= 0:
         print(f"錯誤: --target-fps 必須大於 0，收到 {args.target_fps}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.max_vram_fraction is not None and not (0.0 < args.max_vram_fraction <= 1.0):
+        print(f"錯誤: --max-vram-fraction 必須在 0~1 之間，收到 {args.max_vram_fraction}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.health_log_interval <= 0:
+        print(f"錯誤: --health-log-interval 必須大於 0，收到 {args.health_log_interval}", file=sys.stderr)
         sys.exit(1)
 
     try:
@@ -202,12 +249,33 @@ def main() -> None:
 
     pool = None
     gui_process = None
+    health_logger = None
     try:
         pool = CameraReaderPool(camera_ids, target_fps=args.target_fps)
         pool.start()
 
-        pipeline = BatchInferenceLoop(zone_loader, active_camera_ids=camera_ids, device=args.device)
-        print(f"[VAS_DWell] 推論裝置: {pipeline.device}")
+        if not args.no_health_log:
+            health_logger = HealthLogger(pool, log_dir=args.log_dir, interval=args.health_log_interval)
+            health_logger.start()
+            print(f"[VAS_DWell] 系統健康度 log 每 {args.health_log_interval:.0f} 秒記一筆: {args.log_dir}/Health_log_*.csv")
+
+        pipeline = BatchInferenceLoop(
+            zone_loader,
+            active_camera_ids=camera_ids,
+            device=args.device,
+            batch_size=args.batch_size,
+            batch_timeout=args.batch_timeout,
+            half=args.half,
+            max_vram_fraction=args.max_vram_fraction,
+            cpu_threads=args.cpu_threads,
+        )
+        print(
+            f"[VAS_DWell] 推論裝置: {pipeline.device}"
+            f"（batch_size={args.batch_size}, half={pipeline.half}"
+            + (f", max_vram_fraction={args.max_vram_fraction}" if args.max_vram_fraction is not None else "")
+            + (f", cpu_threads={args.cpu_threads}" if args.cpu_threads is not None else "")
+            + "）"
+        )
 
         modbus_server = None
         if not args.no_modbus:
@@ -265,6 +333,8 @@ def main() -> None:
         stop_event.set()
     finally:
         print("[VAS_DWell] 停止攝影機執行緒...")
+        if health_logger is not None:
+            health_logger.stop()
         if pool is not None:
             pool.stop()
         if gui_process is not None and gui_process.poll() is None:

@@ -81,9 +81,10 @@ def trigger(
     modbus_server=None,
 ) -> None:
     dt = datetime.datetime.fromtimestamp(event.timestamp)
+    reason_label = "累積" if event.reason == "cumulative" else "連續"
     message = (
         f"[{dt:%Y-%m-%d %H:%M:%S}] 警報: {event.camera_id} track_id={event.track_id} "
-        f"已停留 {event.dwell_time:.1f} 秒"
+        f"{reason_label}停留 {event.dwell_time:.1f} 秒"
     )
     print(message, flush=True)
 

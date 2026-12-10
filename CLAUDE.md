@@ -38,22 +38,25 @@ pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0+cu1
 ## 目錄結構
 
 - 專案根目錄：`VAS_DWell.py`（主程式）、`DWell.json`（唯一設定檔）、`yolov8n.pt`（模型權重）、
-  `AlarmMonitor.py`（警報監看視窗，獨立 tkinter GUI，上方工具列有「重新載入設定」「結束所有程式」
-  兩個按鈕（打 `mosaic_server.py` 的 `/reload`／`/shutdown`）；兩個分頁：「即時監看」當 HTTP client
-  連去 `mosaic_server.py` 的 `/stream?grid=N` 顯示監看牆畫面（1x1/2x2/3x3 切換，另有「攝影機」下拉
-  選單可指定 1x1 只看哪一支）；「警報記錄」輪詢 `log/`＋`SnapShot/` 顯示即時警報清單+最新快照縮圖。
-  `VAS_DWell.py` 預設自動啟動為子行程，`--no-gui` 可關閉，`--no-mosaic` 時會自動傳 `--no-stream`
-  停用即時監看分頁（工具列兩個按鈕也會因為打不到 `mosaic_server.py` 而跳錯誤訊息），也可獨立執行）、
+  `AlarmMonitor.py`（警報監看視窗，獨立 tkinter GUI，上方工具列同一列放「重新載入設定」「結束所有
+  程式」兩個按鈕（打 `mosaic_server.py` 的 `/reload`／`/shutdown`），接著是「顯示方式」「攝影機」
+  下拉選單＋「擷圖」按鈕（把目前監看畫面存成 `Capture/Capture_{顯示方式}_{時間戳記}.jpg`）；兩個
+  分頁：「即時監看」當 HTTP client 連去 `mosaic_server.py` 的 `/stream?grid=N` 顯示監看牆畫面
+  （1x1/2x2/3x3 切換，可指定 1x1 只看哪一支）；「警報記錄」輪詢 `log/`＋`SnapShot/` 顯示即時警報
+  清單+最新快照縮圖，雙擊清單項目用系統預設看圖軟體開啟完整原圖。`VAS_DWell.py` 預設自動啟動為
+  子行程，`--no-gui` 可關閉，`--no-mosaic` 時會自動傳 `--no-stream` 停用整列顯示方式/攝影機/擷圖
+  控制（工具列的重新載入/結束按鈕也會因為打不到 `mosaic_server.py` 而跳錯誤訊息），也可獨立執行）、
   `DWell_Plot.py`／`VMS_Modbus.py`（獨立 GUI 小工具，原從 `..\Luxriot` 複製，該目錄已準備移除，
   見上方歷史淵源說明）、
   `IP_RTSP2.txt`（`DWell_Plot.py` 的攝影機來源清單，見上方外部依賴關係第 3 點）
 - `Module/`：子功能模組 —— `camera_reader.py`、`detector.py`、`dwell.py`、`zone_loader.py`、
-  `alarm.py`、`modbus_server.py`、`mosaic_server.py`、`test_dwell.py`
+  `alarm.py`、`modbus_server.py`、`mosaic_server.py`、`health_logger.py`、`test_dwell.py`
 - `MarkDown/`：`VAS_DWell.md` 是**唯一**現行架構/規格總覽文件（2026-12-09 重整，含模組清單、
   `dwell.py` 核心規格、設定檔格式、待辦）；`archive/` 底下是開發前的原始研究稿與需求筆記
   （`電子圍籬分析.md`、`dwell_py_開發指導方針.md`、`VAS_DWell_Update.md`），內容已全部整合進
   `VAS_DWell.md`，只留作歷史參考、不再更新
-- `SnapShot/`、`log/`：執行期輸出（警報快照、每日警報 log），gitignore，第一次執行自動建立
+- `SnapShot/`、`log/`、`Capture/`：執行期輸出（警報快照、每日警報 log+系統健康度 log、手動擷圖），
+  gitignore，第一次執行/第一次按擷圖自動建立
 
 **所有腳本都要在專案根目錄下執行**，例如 `python VAS_DWell.py`。設定檔/模型檔路徑都是相對於執行時的
 工作目錄，不是腳本檔案位置。
@@ -67,6 +70,11 @@ python VAS_DWell.py --no-mosaic            # 不啟動監看牆網頁
 python VAS_DWell.py --no-modbus            # 不啟動 Modbus TCP Server
 python VAS_DWell.py --modbus-port 5020     # 換 Modbus TCP 監聽埠號（預設 502）
 python VAS_DWell.py --no-gui               # 不自動開啟警報監看視窗（AlarmMonitor.py）
+python VAS_DWell.py --half --max-vram-fraction 0.5   # GPU FP16 + 限制這個行程最多用一半 VRAM
+python VAS_DWell.py --device cpu --cpu-threads 4     # CPU 模式限制推論用的執行緒數
+python VAS_DWell.py --batch-size 8 --batch-timeout 0.25   # 調批次大小/湊批次最多等幾秒
+python VAS_DWell.py --health-log-interval 30    # 系統健康度 log 改每 30 秒記一筆（預設 60）
+python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
 ```
 
 本系統全程只用攝影機的 substream，不使用/不觸碰 mainstream（mainstream 是 Luxriot EVO 錄影專用，
@@ -77,9 +85,22 @@ python VAS_DWell.py --no-gui               # 不自動開啟警報監看視窗�
 - `camera_reader.py`：每支攝影機一個執行緒讀 RTSP，8FPS 節流、斷線自動重連
 - `detector.py`：YOLOv8n 批次偵測（`model.predict()`）+ 每支攝影機各自一個獨立 `BYTETracker` 實例——
   **沒有直接用 `model.track()`**，因為傳入解碼後的 numpy 影格清單時，ultralytics 只會建立一個共用
-  tracker 給全部影格用，32 路的追蹤身分會混在一起；改成手動逐路呼叫 `BYTETracker.update()` 才正確
+  tracker 給全部影格用，32 路的追蹤身分會混在一起；改成手動逐路呼叫 `BYTETracker.update()` 才正確。
+  `BatchInferenceLoop` 另外開放幾個運算資源調校參數（對應 `VAS_DWell.py` 的
+  `--batch-size`/`--batch-timeout`/`--half`/`--max-vram-fraction`/`--cpu-threads`）：`half` 只有
+  裝置是 cuda 時才會真的生效（建構子裡強制 `half and device != "cpu"`，CPU 上 FP16 反而會變慢/報錯）；
+  `max_vram_fraction` 用 `torch.cuda.set_per_process_memory_fraction()`，只對這個行程自己的 PyTorch
+  allocator 有效，限制的是「這個程式最多用多少」而不是「其他程式還能用多少」；`cpu_threads` 只有
+  `--device cpu` 時才會套用（`torch.set_num_threads()`+`cv2.setNumThreads()`），GPU 模式下不受影響
 - `dwell.py`：純邏輯的停留計時判斷模組（`DwellTracker`），有 `Module/test_dwell.py` 完整 pytest 覆蓋
-- `zone_loader.py`：讀 `DWell.json`，把正規化比例座標的多邊形點位換算回各攝影機實際解析度
+  （12 項全過）。兩種互相獨立的觸發條件：**連續**停留達 `dwell_seconds` 秒，或**累積**（選填，
+  `cumulative_seconds` 未設定則停用）在 `cumulative_window_seconds` 滑動窗口內累積在區內時間達
+  `cumulative_seconds` 秒——不要求連續，容忍中途離開又回來。另外 track 這一輪完全沒被回報（人形
+  遮擋/追蹤中斷/攝影機漏幀）時，只要距上次出現 ≤ `occlusion_grace_seconds`（預設 3 秒）就不清空
+  狀態，重新出現時從原本時間點繼續算，避免遮擋/斷線幾百毫秒就讓本該觸發的停留測不到
+- `zone_loader.py`：讀 `DWell.json`，把正規化比例座標的多邊形點位換算回各攝影機實際解析度；
+  `cumulative_seconds`/`cumulative_window_seconds`/`occlusion_grace_seconds` 都是選填欄位，沒設定
+  時分別預設 `None`（累積規則停用）/`60.0`/`3.0`，現有 `DWell.json` 不用改就能相容
 - `alarm.py`：警報觸發時三件事都做——print + 寫入 `log/Alarm_log_{YYYY-MM-DD}.log`（依事件時間戳記
   自動每日換檔，`--log-dir` 可改目錄）；存一張快照到
   `SnapShot/Alarm_{camera_ip}_{YYYYMMDD_HHMMSS}.jpg`（`--snapshot-dir` 可改目錄，疊警戒多邊形+觸發者
@@ -103,6 +124,12 @@ python VAS_DWell.py --no-gui               # 不自動開啟警報監看視窗�
   `/reload`（POST，觸發重新載入 `DWell.json`，實際動作留給 inference thread 做避免跨執行緒競態）、
   `/shutdown`（POST，設 `stop_event` 讓 `VAS_DWell.py` 走正常關閉流程）——這三個都定義在 Flask app
   裡，`--no-mosaic` 時不存在
+- `health_logger.py`：背景執行緒，預設每 60 秒（`--health-log-interval` 可改，`--no-health-log`
+  關閉）記一筆 CPU/RAM/GPU/VRAM（`psutil`+`pynvml`，跟 `mosaic_server.py` 的效能列同一套邏輯，但
+  獨立一份、`--no-mosaic` 時也能繼續記）/全機網路流量（`psutil.net_io_counters()` 兩次取樣差值，
+  是整台機器的 NIC 總流量，不是單一路 RTSP 的頻寬）/攝影機連線數/`frame_queue` 深度，寫進
+  `{log_dir}/Health_log_{YYYY-MM-DD}.csv`（跟 `Alarm_log` 共用 `--log-dir`，CSV 格式方便直接用
+  Excel 開，不用轉檔），供事後評估系統長時間運行的穩定性（資源洩漏、網路異常、攝影機斷線規律等）
 
 ## 已完成
 
@@ -137,6 +164,43 @@ python VAS_DWell.py --no-gui               # 不自動開啟警報監看視窗�
   載入設定」「結束所有程式」工具列按鈕，「即時監看」分頁新增「攝影機」下拉選單可指定 1x1 只看
   哪一支；同時實測校正了 192.168.0.231 這路的 `object_size` 範圍（原本設太窄，偵測框全被當雜訊
   濾掉），確認校正後拿掉之前為了找實際尺寸暫時加的 debug print
+- 2026-12-10（再續）：`AlarmMonitor.py` 操作畫面優化——原本「重新載入設定」「結束所有程式」在
+  最上面獨立一列，「顯示方式」「攝影機」在「即時監看」分頁內又自己一列，兩列合併成同一列工具列，
+  不管切到哪個分頁都看得到、都能操作；新增「擷圖」按鈕，把目前監看畫面（含疊圖）原封不動存成
+  `Capture/Capture_{顯示方式}_{時間戳記}.jpg`（新增目錄，已加進 `.gitignore`）；「警報記錄」分頁
+  新增雙擊清單項目（`os.startfile`）開啟完整原始快照的功能，不用只看視窗內縮圖
+- 2026-12-10 離線安裝包：`Build_Offline_VAS_DWell.py`（在本專案目錄之外，見下方「離線安裝打包」
+  一節）原本漏打包 `AlarmMonitor.py`，補上後重新打包＋重新用 wheels 離線安裝驗證過，
+  `9_自我檢查.bat` 15 項全過；同時新增獨立啟動用的 `3_警報監看視窗.bat`
+- 2026-12-10（CPU/GPU 資源調校）：`VAS_DWell.py` 新增 `--batch-size`/`--batch-timeout`/`--half`/
+  `--max-vram-fraction`/`--cpu-threads` 五個選填參數，對應 `Module/detector.py` 的
+  `BatchInferenceLoop` 新增同名建構子參數——`half` 只有 `device` 是 cuda 時才會真的呼叫
+  `model.half()`（CPU 上強制忽略，避免變慢/報錯）；`max_vram_fraction` 用
+  `torch.cuda.set_per_process_memory_fraction()` 限制這個行程自己最多用該顯卡多少比例的 VRAM；
+  `cpu_threads` 只有 `--device cpu` 時才用 `torch.set_num_threads()`+`cv2.setNumThreads()` 限制
+  執行緒數。都是選填，不帶就維持原本行為（自動偵測裝置、`batch_size=16`、不限制 VRAM/執行緒數）
+- 2026-12-10（系統健康度 log）：新增 `Module/health_logger.py`，背景執行緒預設每 60 秒
+  （`--health-log-interval` 可改，`--no-health-log` 關閉）記一筆 CPU/RAM/GPU/VRAM/全機網路流量/
+  攝影機連線數/`frame_queue` 深度到 `{log_dir}/Health_log_{日期}.csv`，供事後評估長時間運行的穩定性
+  （資源洩漏、網路異常、攝影機斷線規律）；用真實 `CameraReaderPool`（不接真攝影機）跑過 3 秒驗證
+  CSV 欄位/取值都正確寫出
+- 2026-12-10（累積停留規則 + 遮擋容忍）：`dwell.py` 核心狀態機重寫，新增「累積」觸發條件（跟原本的
+  「連續」觸發條件各自獨立、任一滿足即觸發）——在 `cumulative_window_seconds` 滑動窗口內累積「在
+  區內」時間達 `cumulative_seconds` 秒就算警報，不要求連續，容忍中途離開又回來；同時把
+  `cleanup_missing()` 從「track 這一輪沒被回報就立即清空狀態」改成「容忍 `occlusion_grace_seconds`
+  秒再清空」，track 短暫消失（人形遮擋、追蹤中斷、攝影機/網路漏幀）時不會讓計時歸零，解決原本對
+  遮擋/斷線零容忍、容易漏抓真正該觸發的停留的問題（對應 `MarkDown/VAS_DWell.md` 第七節原第 3、8 項
+  待辦，現已解決）。三個新欄位（`cumulative_seconds`/`cumulative_window_seconds`/
+  `occlusion_grace_seconds`）都是 `DWell.json` 選填欄位，沒設定時維持原行為，現有 4 支攝影機設定
+  不用改。`detector.py`（熱重載比對改成整組門檻 tuple、`TrackSnapshot.alarmed` 改用
+  `DwellTracker.is_alarmed()`）、`alarm.py`（log 訊息依 `event.reason` 標示「連續」/「累積」）
+  一併更新；`Module/test_dwell.py` 從 7 項擴充到 12 項（新增容忍期橋接/超時清除、累積觸發/隨窗口
+  老化重新觸發/預設停用 5 項），全數通過。`DWell_Plot.py` 屬性面板同步補上三個新欄位的輸入框
+  （「累積停留秒數 (留空=停用)」「累積窗口秒數」「遮擋容忍秒數」），存檔前會檢查「累積停留秒數
+  不可大於累積窗口秒數」（否則窗口內永遠不可能累積到門檻），用跟既有欄位一致的軟性建議+使用者
+  可選擇仍要儲存流程；留空累積停留秒數會存成 JSON `null`（對應停用）。用隱藏 `tk.Tk()` root +
+  monkeypatch `messagebox`/`save_dwell_data` 的方式驗證過存檔/讀取邏輯（含舊格式 `DWell.json`
+  沒有這三個欄位時正確 fallback 成預設值），沒有啟動真的攝影機串流
 
 ## 離線安裝打包（在本專案目錄之外，上一層）
 

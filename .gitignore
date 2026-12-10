@@ -14,6 +14,7 @@ dist/
 # 執行期輸出目錄，非原始碼
 SnapShot/
 log/
+Capture/
 
 # Build_Offline.py 產出的可攜包 (內含可攜式 Python、wheels，都是可重新產生的二進位檔)
 Offline_VAS_DWell/

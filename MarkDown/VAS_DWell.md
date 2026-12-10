@@ -85,14 +85,15 @@ EVO 事件 API / 推播待補）
 |---|---|
 | `VAS_DWell.py`（專案根目錄） | 主程式：組裝以下模組、啟動 N 路（`--max-cameras` 控制，預設 4） |
 | `Module/camera_reader.py` | 每路一個執行緒，抓幀、`CAP_PROP_BUFFERSIZE=1`、節流 FPS、斷線重連 |
-| `Module/detector.py` | 批次 YOLO 偵測 + 每路獨立 `BYTETracker`（未用 `model.track()`，原因見第四節） |
+| `Module/detector.py` | 批次 YOLO 偵測 + 每路獨立 `BYTETracker`（未用 `model.track()`，原因見第四節）；運算資源可調（`--batch-size`/`--batch-timeout`/`--half`/`--max-vram-fraction`/`--cpu-threads`，見下方補充說明） |
 | `Module/dwell.py` | 停留計時判斷（核心邏輯，純邏輯不依賴 cv2/YOLO，見第四節） |
 | `Module/zone_loader.py` | 讀取 `DWell.json`（key=RTSP URL），依實際 substream 解析度把正規化座標換算成像素座標，支援熱重載 |
 | `Module/alarm.py` | 警報通知：print + 寫 log + 存快照 + 呼叫 `modbus_server.pulse_coil()`，EVO 事件回寫留待之後 |
 | `Module/modbus_server.py` | `VAS_DWell.py` 內建的 Modbus TCP Server（`pymodbus`），警報觸發時把對應 coil set 1、1 秒後自動 reset 0 |
 | `Module/mosaic_server.py` | 監看牆，Flask + MJPEG，2x2~6x6 可選網格（`/stream?grid=N`，另可加 `camera=<index>` 指定 1x1 要看哪一支）+疊圖警戒多邊形+即時停留秒數+警報閃爍；另提供 `/cameras`（攝影機清單）、`/reload`、`/shutdown` 三個給 `AlarmMonitor.py` 遠端控制用的 endpoint（見下方補充說明） |
+| `Module/health_logger.py` | 背景執行緒，定時記 CPU/RAM/GPU/VRAM/全機網路流量/攝影機連線數/`frame_queue` 深度到每日 CSV（`--health-log-interval`/`--no-health-log`，見下方補充說明） |
 | `Module/test_dwell.py` | `dwell.py` 的 pytest 單元測試（7 項全過） |
-| `AlarmMonitor.py`（專案根目錄） | 警報監看視窗，獨立 tkinter GUI。上方工具列有「重新載入設定」「結束所有程式」兩個按鈕；兩個分頁：即時監看（當 HTTP client 接 `mosaic_server.py` 的 `/stream?grid=N`，1x1/2x2/3x3 切換，另有「攝影機」下拉選單可指定 1x1 只看哪一支）+ 警報記錄（輪詢 `log/`＋`SnapShot/` 顯示即時警報清單+最新快照縮圖）；`VAS_DWell.py` 預設自動當子行程啟動（`--no-gui` 關閉），不 import 本專案任何 Python 程式碼 |
+| `AlarmMonitor.py`（專案根目錄） | 警報監看視窗，獨立 tkinter GUI。上方工具列同一列放「重新載入設定」「結束所有程式」兩個按鈕，加上「顯示方式」「攝影機」下拉選單＋「擷圖」按鈕（存到 `Capture/`）；兩個分頁：即時監看（當 HTTP client 接 `mosaic_server.py` 的 `/stream?grid=N`，1x1/2x2/3x3 切換，可指定 1x1 只看哪一支）+ 警報記錄（輪詢 `log/`＋`SnapShot/` 顯示即時警報清單+最新快照縮圖，雙擊清單項目用系統預設看圖軟體開啟完整原圖）；`VAS_DWell.py` 預設自動當子行程啟動（`--no-gui` 關閉），不 import 本專案任何 Python 程式碼 |
 | `DWell_Plot.py`（專案根目錄） | 電子圍籬多邊形點位標註 GUI，獨立執行，產生/編輯 `DWell.json`（見第六節） |
 | `IP_RTSP2.txt`（專案根目錄） | **只有 `DWell_Plot.py` 用**，是畫多邊形時可選的攝影機清單；`VAS_DWell.py` 不會直接讀這個檔案 |
 | `DWell.json`（專案根目錄） | **`VAS_DWell.py` 串流來源與警戒區資料的唯一來源**：key=RTSP URL 本身就是 camera_id 也是連線位址，value 含多邊形點位（正規化座標 0~1）/線條樣式/停留門檻/物件尺寸/選填 modbus_address |
@@ -116,6 +117,18 @@ EVO 事件 API / 推播待補）
   避免累積延遲幀；斷線重連加 2-5 秒隨機延遲避免多路攝影機同時重連造成瞬間負載；佇列滿了就丟掉最舊的
   一筆再塞新的，維持近即時性。若之後要自動探索攝影機 substream 網址（而非手動維護清單），可評估沿用
   既有 ONVIF 模組，非必要項目。
+- **`detector.py` 運算資源調校參數**（`BatchInferenceLoop` 建構子，對應 `VAS_DWell.py` 的
+  `--batch-size`/`--batch-timeout`/`--half`/`--max-vram-fraction`/`--cpu-threads`，都是選填、不帶
+  就維持原本行為）：`batch_size`/`batch_timeout` 控制每輪推論湊幾支攝影機的影格、最多等幾秒湊不滿就
+  先跑，批次越大 GPU 吞吐量越高但延遲也越高；`half`（FP16）建構子裡強制
+  `half and device != "cpu"`——CPU 推論用半精度反而會變慢/報錯，所以只有 `device` 是 cuda 時才會真的
+  呼叫 `model.half()`；`max_vram_fraction` 用
+  `torch.cuda.set_per_process_memory_fraction()`，限制的是**這個行程自己的 PyTorch allocator**
+  最多能用該顯卡多少比例的 VRAM（例如同一張卡還有 Luxriot EVO 錄影或其他服務在跑時，避免被這支程式
+  吃滿），不影響其他行程已經占用的部分，所以不是「保證剩多少給別人」而是「限制自己最多拿多少」；
+  `cpu_threads` 用 `torch.set_num_threads()` + `cv2.setNumThreads()`，只有真的 `--device cpu` 時才
+  套用，避免 CPU 模式下多路攝影機同時推論佔滿所有核心拖累同機其他程式；GPU 模式下完全不受這個參數
+  影響。
 - **`mosaic_server.py`**：畫面來源共用 `camera_reader` 已抓到的 frame（不新增額外 RTSP 連線），但
   疊圖**不是純畫面監看**——會讀 `zone_loader` 畫警戒多邊形、讀 `BatchInferenceLoop.get_latest_tracks()`
   幫每個追蹤中的人框選框並標示即時停留秒數（顏色隨接近門檻變化：綠→黃橘→紅=已觸發警報；框外的人只畫
@@ -142,6 +155,16 @@ EVO 事件 API / 推播待補）
   產生競態。這兩個 endpoint 都定義在 `mosaic_server.create_app()`，所以**只在 `--no-mosaic` 沒有
   被加的時候才存在**——`AlarmMonitor.py` 打不到時會跳錯誤訊息，並提示改 `DWell.json`（最多等 60
   秒自動重載）或直接到主程式命令列按 Ctrl+C 這兩個替代方案。
+- **`health_logger.py`**：獨立於 `mosaic_server.py` 之外（`--no-mosaic` 時也會繼續記），只依賴
+  `CameraReaderPool`，不依賴 `BatchInferenceLoop`/`zone_loader`。CPU 用
+  `psutil.cpu_percent(interval=None)`——每次呼叫回報的是「跟上次呼叫之間」那段時間的平均值而非
+  瞬時值，第一次呼叫只是建立基準點要丟掉，剛好跟本模組固定 interval 取樣一次的節奏搭配，不需要
+  額外阻塞 interval 秒做量測；網路流量同理，用 `psutil.net_io_counters()` 兩次取樣的差值除以經過
+  時間換算成 KB/s（全機 NIC 總流量，不是單一路 RTSP 的頻寬，只能當系統整體負載參考）。背景執行緒
+  迴圈用 `stop_event.wait(interval)` 而非 `time.sleep(interval)`，`stop()` 被呼叫時能立刻跳出迴圈
+  結束，不用等到下一個完整 interval。輸出成 CSV（`{log_dir}/Health_log_{日期}.csv`，跟 `alarm.py`
+  的 `Alarm_log` 共用同一個 `--log-dir`、同樣的日期換檔慣例），方便直接用 Excel 開分析長期趨勢，
+  不需要另外寫轉檔腳本。
 - **警報視覺提示**：該路攝影機只要有任一追蹤中的人 `alarmed=True`，就在多邊形範圍內疊一層 45 度
   紅色交叉網格（間距 50px，`cv2.fillPoly` 算出多邊形遮罩、`bitwise_and` 跟網格線的遮罩取交集，只在
   多邊形內部畫，`cv2.addWeighted` 半透明疊上去，不會動到 `camera_reader` 存的原始影格），每 0.5 秒
@@ -161,6 +184,9 @@ EVO 事件 API / 推播待補）
     還沒寫完（跟 log 比，`alarm.trigger()` 是先寫 log 再存快照，有極短暫的時間差），會延遲 0.5 秒
     重試一次，還是沒有就顯示「找不到快照」而非報錯。跟 `alarm.py`/`mosaic_server.py` 同慣例：log
     裡的 `camera_id` 是完整 RTSP URL（可能含帳密），畫面上一律只顯示用 regex 抓出來的純 IP。
+    清單項目雙擊（`<Double-1>`）會用 `os.startfile()` 叫系統預設看圖軟體開啟對應的完整原始快照
+    （視窗內縮圖只是 `PIL.Image.thumbnail` 等比例縮小過的版本，雙擊才看得到原始解析度）；
+    本專案只跑 Windows，`os.startfile` 不用考慮跨平台。
   - **即時監看分頁**：當一般 HTTP client 連去 `mosaic_server.py` 的 `/stream?grid=N`（MJPEG），
     直接顯示監看牆已經疊好警戒多邊形+追蹤框+停留秒數+警報閃爍的畫面，不重算、不重新推論，純粹是
     另一個顯示介面；提供 1x1/2x2/3x3 下拉切換（對應 `mosaic_server.py` 的 `GRID_OPTIONS`，該檔同步
@@ -175,17 +201,24 @@ EVO 事件 API / 推播待補）
     設定「已關閉」旗標讓兩個分頁各自的輪詢迴圈都不再呼叫 `root.after()` 重新排程，否則 Tk 視窗
     銷毀後排程還在跑，`after` callback 觸發時會因為找不到底層 widget 而在 stderr 印出
     `invalid command name` 這種雜訊（不是例外、不會讓程式當掉，但很醜，所以才加這個旗標處理）。
-    「顯示方式」下拉旁邊另有「攝影機」下拉選單：背景執行緒 `_CameraListFetcher` 對
-    `mosaic_server.py` 的 `/cameras` 做輪詢直到成功一次為止（攝影機清單執行期間不會變，成功一次
-    就夠，不像畫面串流要一直接），選單值是 `"{index}: {IP}"`；選了某一項會自動把「顯示方式」切到
-    1x1 並用 `/stream?grid=1&camera=<index>` 重新連線，因為挑單一支攝影機只有在 1x1 單格檢視才有
-    意義。
-  - **工具列（兩個分頁上方，隨時可見）**：「重新載入設定」「結束所有程式」兩個按鈕，分別 POST
-    `mosaic_server.py` 的 `/reload`／`/shutdown`。兩者都只在 `--no-mosaic` 沒加的時候才打得到；
-    打不到時跳出錯誤訊息，並附上替代方案（改 `DWell.json` 等 60 秒自動重載、或到主程式命令列按
-    Ctrl+C）。「結束所有程式」會先跳確認對話框，POST 成功後呼叫跟視窗右上角叉叉一樣的
-    `_on_close()`（連動停止背景執行緒、關閉自己的視窗），讓 `VAS_DWell.py` 主程式照原本的
-    `stop_event` 流程正常結束，不是用殺行程的方式強制關閉。
+  - **工具列（兩個分頁上方，隨時可見，全部擠在同一列）**：「重新載入設定」「結束所有程式」兩個
+    按鈕分別 POST `mosaic_server.py` 的 `/reload`／`/shutdown`（兩者都只在 `--no-mosaic` 沒加的
+    時候才打得到；打不到時跳出錯誤訊息，並附上替代方案——改 `DWell.json` 等 60 秒自動重載、或到
+    主程式命令列按 Ctrl+C）。「結束所有程式」會先跳確認對話框，POST 成功後呼叫跟視窗右上角叉叉
+    一樣的 `_on_close()`（連動停止背景執行緒、關閉自己的視窗），讓 `VAS_DWell.py` 主程式照原本的
+    `stop_event` 流程正常結束，不是用殺行程的方式強制關閉。`enable_stream` 為真時（沒加
+    `--no-mosaic`/`--no-stream`），同一列後面接著放「顯示方式」「攝影機」兩個下拉選單跟「擷圖」
+    按鈕——這幾個控制元件原本放在「即時監看」分頁內部自己的一列，後來改放進最上面這個全域工具列，
+    不管目前切到哪個分頁都看得到、都能操作：
+    - 「顯示方式」下拉：1x1/2x2/3x3 切換（同即時監看分頁說明）。
+    - 「攝影機」下拉：背景執行緒 `_CameraListFetcher` 對 `mosaic_server.py` 的 `/cameras` 做輪詢
+      直到成功一次為止（攝影機清單執行期間不會變，成功一次就夠，不像畫面串流要一直接），選單值是
+      `"{index}: {IP}"`；選了某一項會自動把「顯示方式」切到 1x1 並用
+      `/stream?grid=1&camera=<index>` 重新連線，因為挑單一支攝影機只有在 1x1 單格檢視才有意義。
+    - 「擷圖」按鈕：直接把 `_MjpegClient` 手上最新一張 JPEG bytes（已經是 `mosaic_server` 疊好
+      多邊形/框線/停留秒數的畫面，1x1 時就是單一支的畫面、2x2/3x3 時就是整個宮格畫面）原封不動寫
+      進 `Capture/Capture_{顯示方式}_{YYYYMMDD_HHMMSS}.jpg`（目錄不存在會自動建立，`.gitignore`
+      已排除），不經過 PIL 重新編碼，省事也不會有二次壓縮的畫質損失。
 
 ---
 
@@ -193,26 +226,50 @@ EVO 事件 API / 推播待補）
 
 ### 職責（單一職責原則）
 
-**只負責一件事**：根據「某人是否在警戒區內」的狀態序列，判斷是否已連續停留達門檻秒數。不碰影像讀取、
+**只負責一件事**：根據「某人是否在警戒區內」的狀態序列，判斷是否已達到停留門檻。不碰影像讀取、
 YOLO 推論、多邊形頂點載入、幾何判斷、警報通知——這些都由呼叫端或其他模組處理，讓 `dwell.py` 可以純
 邏輯做單元測試，不需要真的跑攝影機或 GPU。
+
+**兩種互相獨立的觸發條件**（任一滿足就算警報，各自有自己的「已觸發」旗標）：
+
+1. **連續（continuous）**：進入警戒區後不間斷停留達 `dwell_threshold_sec` 秒。
+2. **累積（cumulative，選填，`cumulative_threshold_sec=None` 時停用）**：在最近
+   `cumulative_window_sec` 秒的滑動窗口內，「在警戒區內」的時間總和達 `cumulative_threshold_sec` 秒，
+   不要求連續——中途離開又回來、或人形被短暫遮擋，都還是算同一段累積。
+
+2026-12-10 新增累積規則的動機：原本「離開/消失立即清空狀態」的設計對**追蹤中斷**零容忍——YOLO/
+ByteTrack 某一輪完全沒回報某個 track_id（人被柱子/其他人短暫遮擋、或攝影機/網路瞬斷漏了幾幀）時，
+`cleanup_missing()` 會在那一幀當下就把狀態整個刪掉，連續計時全部歸零，造成本來該觸發的停留反而
+因為遮擋幾百毫秒就測不到（False Negative，比誤報更糟，不會留下任何記錄讓人發現漏抓）。因此除了新增
+累積規則，也同時把「離開/消失」拆成兩種不同嚴重程度處理（見下方狀態轉移規則）。
 
 ### 對外介面
 
 ```python
 class DwellTracker:
-    def __init__(self, dwell_threshold_sec: float = 10.0): ...
+    def __init__(
+        self,
+        dwell_threshold_sec: float = 10.0,
+        cumulative_threshold_sec: float | None = None,  # None = 停用累積規則，只看連續
+        cumulative_window_sec: float = 60.0,
+        occlusion_grace_sec: float = 3.0,
+    ): ...
 
     def update(
         self, camera_id: str, track_id: int, is_inside: bool, timestamp: float
     ) -> DwellEvent | None:
-        """每次有新的偵測結果時呼叫一次，回傳 DwellEvent（剛好觸發）或 None。"""
+        """每次有新的偵測結果時呼叫一次 (track 這一輪確實出現，不論在不在區內)，
+        回傳剛好觸發的 DwellEvent (連續或累積兩者之一)，或 None。"""
 
-    def cleanup_missing(self, camera_id: str, current_track_ids: set[int]) -> None:
-        """每個 frame 處理完後呼叫，清除該路畫面中已消失的 track_id 計時。"""
+    def cleanup_missing(self, camera_id: str, current_track_ids: set[int], now: float) -> None:
+        """每個 frame 處理完後呼叫，清掉「真的已經消失超過 occlusion_grace_sec 容忍時間」的
+        track 狀態；容忍期內的 track 不受影響 (不關閉連續計時、不更新 last_seen)。"""
 
     def get_dwell_time(self, camera_id: str, track_id: int, now: float) -> float:
-        """查詢目前某人已停留秒數，供除錯/視覺化使用。"""
+        """查詢目前「連續」停留秒數，供除錯/視覺化使用；不在區內回傳 0.0。"""
+
+    def is_alarmed(self, camera_id: str, track_id: int) -> bool:
+        """查詢這個 track 目前是否處於警報狀態 (連續或累積任一已觸發)，供視覺化標示用。"""
 ```
 
 內部狀態一律用 **`(camera_id, track_id)` 複合 key**，不可只用 `track_id`——多路混批推論時不同攝影機的
@@ -224,31 +281,39 @@ YOLO track_id 會重複編號。本專案的 `camera_id` 實際傳入值就是 `
 ```python
 @dataclass
 class DwellState:
-    enter_time: float
-    alarmed: bool = False
+    current_segment_start: float | None = None  # 目前連續「在區內」這一段從何時開始，None=目前不在區內
+    segments: list[tuple[float, float]] = field(default_factory=list)  # 已結束的「在區內」區段，供累積計算
+    last_seen: float = 0.0  # 最後一次被看到的時間 (不論在不在區內)，給 occlusion 容忍期判斷用
+    alarmed_continuous: bool = False
+    alarmed_cumulative: bool = False
 
 @dataclass
 class DwellEvent:
     camera_id: str
     track_id: int
-    dwell_time: float
+    dwell_time: float  # 連續觸發=連續秒數；累積觸發=窗口內累積秒數
     timestamp: float
+    reason: str = "continuous"  # "continuous" 或 "cumulative"
 ```
 
 ### 狀態轉移規則
 
 | 情境 | 預期行為 |
 |---|---|
-| 首次偵測到某人在區域內 | 建立新狀態，記錄 `enter_time`，`alarmed=False` |
-| 持續在區域內，尚未達門檻 | 不觸發事件，狀態維持 |
-| 持續在區域內，剛好達到/超過門檻，且尚未 alarmed | 觸發 `DwellEvent`，標記 `alarmed=True` |
-| 已 alarmed，持續停留 | 不再重複觸發，狀態維持（`get_dwell_time` 仍可查詢正確累計秒數） |
-| 從區域內離開 | **立即清除該 key 的狀態**（下次進入視為全新事件，重新計時） |
-| track_id 消失（人離開畫面或追蹤中斷） | 清除該 key 的狀態 |
-| 反覆「進入→離開→進入」 | 每次進入都是全新計時，不可延續前次 `enter_time` |
+| 首次偵測到某人在區域內 | 開新的連續區段 `current_segment_start=timestamp` |
+| 持續在區域內，尚未達任一門檻 | 不觸發事件，狀態維持 |
+| 持續在區域內，連續秒數達 `dwell_threshold_sec`，且連續尚未 alarmed | 觸發 `DwellEvent(reason="continuous")` |
+| 滑動窗口內累積秒數達 `cumulative_threshold_sec`，且累積尚未 alarmed（規則有啟用時） | 觸發 `DwellEvent(reason="cumulative")`；若同一輪連續也剛好觸發，只回報連續那一個，不疊兩次 |
+| 已 alarmed（連續或累積），持續停留 | 不再重複觸發同一種；累積會隨窗口老化掉到門檻以下後自動重新允許觸發 |
+| 從區域內離開（`is_inside=False`，track 仍有回報） | 關閉連續區段存進 `segments`（供累積計算用），**連續**計時與 `alarmed_continuous` 重置；`segments`/累積狀態不受影響 |
+| track_id 這一輪完全沒被回報（人形遮擋/追蹤中斷/攝影機漏幀），且距上次出現 ≤ `occlusion_grace_sec` | **容忍**：狀態完全不變，`current_segment_start`/`last_seen` 都不動，等重新出現時從原本的 enter_time 繼續算 |
+| track_id 消失超過 `occlusion_grace_sec`（真的離開視野太久） | 清除該 key 全部狀態（下次出現視為全新的人） |
+| 反覆「進入→離開→進入」（每次間隔都遠大於容忍期） | 每次進入連續計時都是全新的，但累積規則仍會把各段時間加總進滑動窗口 |
 
-「離開」與「消失」都務必清空狀態，否則會有計時器洩漏（記憶體持續增長）或誤觸發（用舊的 `enter_time`
-誤判已停留很久）——這是最容易寫錯的地方。
+容忍期設計把「短暫遮擋/斷線」跟「真的已經離開太久」分開處理，對應的正是上面累積規則新增的動機；
+但也因為重新出現時用「現在的 timestamp」才把中斷的那一段補記成「在區內」，遮擋/斷線那幾百毫秒~幾秒
+會被**保守地計入**連續/累積時間（寧可稍微提早觸發，也不要漏抓），`occlusion_grace_sec` 預設只給
+3 秒，不會造成明顯誤差。
 
 ### 實作規範
 
@@ -259,7 +324,8 @@ class DwellEvent:
 4. **Thread Safety**：`update()` 預期只被 `batch_inference_loop` 這單一執行緒呼叫，理論上不需額外加鎖；但
    狀態存取包成 private method，為未來若改成多個推論 worker 平行處理時方便加 `threading.Lock` 保留彈性。
 5. **避免記憶體洩漏**：`cleanup_missing()` 必須在每個 camera 每次 frame 處理完都呼叫，傳入該 frame 實際
-   偵測到的所有 track_id。
+   偵測到的所有 track_id 跟當下時間戳記（判斷是否超過容忍期）；`update()` 內部每次也會把 `segments`
+   修剪成只保留滑動窗口內還有重疊的區段，避免長時間存在的 track 讓 `segments` 無限增長。
 
 ### 判斷點與整合方式
 
@@ -273,7 +339,12 @@ class DwellEvent:
 ```python
 from dwell import DwellTracker
 
-dwell_tracker = DwellTracker(dwell_threshold_sec=10.0)
+dwell_tracker = DwellTracker(
+    dwell_threshold_sec=zone.dwell_seconds,
+    cumulative_threshold_sec=zone.cumulative_seconds,
+    cumulative_window_sec=zone.cumulative_window_seconds,
+    occlusion_grace_sec=zone.occlusion_grace_seconds,
+)
 
 def process_camera_result(camera_id, boxes, timestamp, fence_polygon):
     current_ids = set()
@@ -291,11 +362,14 @@ def process_camera_result(camera_id, boxes, timestamp, fence_polygon):
         if event:
             alarm.trigger(event)
 
-    dwell_tracker.cleanup_missing(camera_id, current_ids)
+    dwell_tracker.cleanup_missing(camera_id, current_ids, timestamp)
 ```
 
-單元測試（`Module/test_dwell.py`，7 項全過）涵蓋：達門檻觸發、觸發後不重複、離開重置計時器、不同
-攝影機同 track_id 互不干擾、`cleanup_missing` 正確清除狀態。
+單元測試（`Module/test_dwell.py`，12 項全過）涵蓋：連續達門檻觸發、觸發後不重複、離開重置連續計時器、
+不同攝影機同 track_id 互不干擾、`cleanup_missing` 容忍期內保留狀態/超過容忍期才清除、追蹤短暫中斷
+在容忍期內會橋接連續計時（不會歸零）、超過容忍期才真正視為離開重新計時、累積規則在連續門檻永遠不會
+達到的情況下仍能觸發、累積觸發隨滑動窗口老化後可以重新觸發、`cumulative_threshold_sec=None` 時累積
+規則確實停用。
 
 ### 實作發現：為什麼 `detector.py` 沒有直接用 `model.track()`
 
@@ -336,7 +410,10 @@ camera_id 不是 batch 裡的位置）手動呼叫 `tracker.update()`——這�
     "line_width": 5,
     "dwell_seconds": 5.0,
     "object_size": {"min_w": 20, "min_h": 20, "max_w": 300, "max_h": 300},
-    "modbus_address": 1
+    "modbus_address": 1,
+    "cumulative_seconds": 8.0,
+    "cumulative_window_seconds": 60.0,
+    "occlusion_grace_seconds": 3.0
   }
 }
 ```
@@ -353,6 +430,15 @@ camera_id 不是 batch 裡的位置）手動呼叫 `tracker.update()`——這�
 這種撞號並列在建議事項裡提醒使用者，但不會擋下存檔，使用者需自行決定是否要為每支攝影機分配不同
 位址。`zone_loader.py` 讀取端保留「JSON 裡沒有這個 key 時視為 None，`alarm.trigger()` 不觸發
 modbus」的邏輯（手動編輯 JSON 拿掉這個欄位時仍適用）。
+
+`cumulative_seconds`/`cumulative_window_seconds`/`occlusion_grace_seconds`：2026-12-10 新增，三個都
+是選填欄位，`zone_loader.py` 沒讀到時分別預設 `None`（累積規則停用，只看連續）/`60.0`/`3.0`，**現有
+4 支攝影機的 `DWell.json` 都還沒加這三個欄位**，所以目前都是停用累積規則、只用原本的連續規則。
+細節見第四節的累積規則設計說明。`DWell_Plot.py` 屬性面板已補上對應的三個輸入欄位（「累積停留秒數
+(留空=停用)」「累積窗口秒數」「遮擋容忍秒數」），留空 `cumulative_seconds` 會存成 JSON `null`（停用），
+存檔前會檢查「累積停留秒數不可大於累積窗口秒數」（否則窗口內永遠不可能累積到門檻，等於沒設），
+不合理但不算錯誤的情況走跟其他欄位一致的「軟性建議、使用者仍可選擇繼續儲存」流程；要啟用/調整這三
+個參數也可以手動編輯 `DWell.json`（會被 `check_reload()` 偵測到 mtime 變動熱重載，不需重啟程式）。
 
 ### IP_RTSP2.txt — 只有 DWell_Plot.py 用
 
@@ -372,7 +458,8 @@ modbus」的邏輯（手動編輯 JSON 拿掉這個欄位時仍適用）。
 - `zone_loader.camera_ids()` 回傳 `DWell.json` 目前所有 key（RTSP URL），`VAS_DWell.py` 直接拿這份
   清單去啟動 `camera_reader`；`--max-cameras` 只是從這份清單取前 N 個，不影響資料來源仍是同一個檔案。
 - `dwell_seconds`、`object_size` 兩個欄位原本是為標註工具設計的，現在直接成為每路攝影機各自的停留
-  門檻秒數與物件尺寸過濾範圍。
+  門檻秒數與物件尺寸過濾範圍；2026-12-10 起屬性面板另外補上 `cumulative_seconds`／
+  `cumulative_window_seconds`／`occlusion_grace_seconds` 三個累積停留規則欄位（見第四、五節）。
 - `DWell.json` 裡已經用 `DWell_Plot.py` 實際標好 4 支攝影機的多邊形，第一階段 `--max-cameras 4`
   （預設值）會直接全部啟動。
 
@@ -388,12 +475,13 @@ modbus」的邏輯（手動編輯 JSON 拿掉這個欄位時仍適用）。
 |---|---|---|
 | 1 | GPU 資源競爭實測 | 用 `nvidia-smi` 分別測 EVO baseline 與疊加 YOLO 後的 VRAM/Compute 使用率（需正式 4060 Ti 機器） |
 | 2 | Camera 雙串流支援確認 | 確認 32 台 Camera 是否都支援同時輸出 mainstream(給EVO)+substream(給Python)，部分低階機種可能有限制 |
-| 3 | Track ID 遮擋補償 | 人被遮擋或快速移動時 track_id 可能中斷重編，造成計時誤重置；是否需加入位置相近性補償邏輯 |
+| 3 | ~~Track ID 遮擋補償~~ | ~~人被遮擋或快速移動時 track_id 可能中斷重編，造成計時誤重置~~ → 已解決：2026-12-10 `dwell.py` 加入 `occlusion_grace_sec` 容忍期，track 短暫消失（遮擋/漏偵測）時不會立即清空狀態，見第四節 |
 | 4 | EVO 事件回寫串接 | `trigger_alarm` 是否要串接 EVO API 寫入事件、推播通知（Modbus TCP coil 已完成） |
 | 5 | Modbus 對實際 PLC/SCADA 驗證 | 目前只用 `pymodbus.client` 端對端驗證過 set/reset，還沒接過真實 PLC/SCADA 確認位址對應與時序符合對方需求 |
 | 6 | `IP_RTSP2.txt` / `DWell.json` 帳密安全性 | 兩個檔案的 RTSP URL 都是明文帳密，需限制檔案權限、不可進版控（目前兩者皆已進版控，待檢討是否調整） |
 | 7 | 監看牆長寬比失真 | `cv2.resize` 直接縮放未保留原始比例，是否需改為 letterbox |
-| 8 | 「離開後短暫消失又出現」的容錯 | 目前規則是離開立即歸零；若要容錯需加 grace period，建議先跑通基本版再依實測誤報率決定 |
+| 8 | ~~「離開後短暫消失又出現」的容錯~~ | ~~目前規則是離開立即歸零；若要容錯需加 grace period~~ → 已解決：跟第 3 項同一次變更，見第四節 occlusion 容忍期設計 |
+| 13 | ~~`DWell_Plot.py` 補上累積規則輸入欄位~~ | ~~`cumulative_seconds`/`cumulative_window_seconds`/`occlusion_grace_seconds` 目前只能手動編輯 `DWell.json` 設定~~ → 已解決：2026-12-10 屬性面板補上對應三個輸入欄位，見第五節 |
 | 9 | ~~真實 `DwellEvent` 觸發驗證~~ | ~~尚未實際等到一次真人連續停留滿門檻秒數觸發警報~~ → 已解決：2026-12-09 用離線安裝可攜包實測時真的觸發了一次，print + log + 快照三者都正常寫入 |
 | 10 | 32 路全量負載測試 | 尚未在正式 GPU（4060 Ti）機器上測過，見 [../CLAUDE.md](../CLAUDE.md) 待辦 |
 | 11 | 4060 Ti 正式機驅動相容性 | 離線安裝包目前釘的是 cu126 build（跟開發機 GTX 1660 Ti 驗證過的組合一致），4060 Ti 正式機實際驅動版本還沒確認是否相容，見 `Offline_Src_VAS_DWell/README.txt` |

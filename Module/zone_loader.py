@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
+from dwell import DEFAULT_CUMULATIVE_WINDOW_SEC, DEFAULT_OCCLUSION_GRACE_SEC
+
 DWELL_JSON = "DWell.json"
 
 
@@ -34,9 +36,15 @@ class Zone:
     points_norm: list[tuple[float, float]]  # 正規化比例座標 (0~1)
     line_color: tuple[int, int, int]
     line_width: int
-    dwell_seconds: float
+    dwell_seconds: float  # 連續停留門檻秒數
     object_size: ObjectSize
     modbus_address: int | None  # DWell.json 選填欄位，對應 modbus_server.py 的 coil address；未設定則 None
+    # 累積停留門檻：選填，DWell.json 沒有這個欄位時為 None (停用，只看連續停留)。
+    # 用途是容忍人形被短暫遮擋/走出走入警戒區邊界，只要在 cumulative_window_seconds 的滑動窗口內
+    # 累積「在區內」時間達到這個秒數，一樣視為警報 (見 Module/dwell.py 開頭的設計說明)。
+    cumulative_seconds: float | None
+    cumulative_window_seconds: float
+    occlusion_grace_seconds: float  # 人形/追蹤短暫消失幾秒內不視為「已離開」，容忍遮擋或斷線漏偵測
 
     def polygon_px(self, frame_w: int, frame_h: int) -> np.ndarray:
         """依實際影格寬高，把正規化座標換算成像素座標，回傳 (N, 2) float32 陣列。"""
@@ -71,6 +79,7 @@ class ZoneLoader:
                 continue  # 少於 3 點無法構成封閉區域，忽略
             obj = entry.get("object_size", {})
             modbus_address = entry.get("modbus_address")
+            cumulative_seconds = entry.get("cumulative_seconds")
             zones[camera_id] = Zone(
                 camera_id=camera_id,
                 points_norm=[(float(p[0]), float(p[1])) for p in points],
@@ -84,6 +93,13 @@ class ZoneLoader:
                     max_h=int(obj.get("max_h", 10_000)),
                 ),
                 modbus_address=None if modbus_address is None else int(modbus_address),
+                cumulative_seconds=None if cumulative_seconds is None else float(cumulative_seconds),
+                cumulative_window_seconds=float(
+                    entry.get("cumulative_window_seconds", DEFAULT_CUMULATIVE_WINDOW_SEC)
+                ),
+                occlusion_grace_seconds=float(
+                    entry.get("occlusion_grace_seconds", DEFAULT_OCCLUSION_GRACE_SEC)
+                ),
             )
 
         with self._lock:
