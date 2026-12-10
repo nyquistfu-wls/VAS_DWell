@@ -10,9 +10,13 @@
 #   python VAS_DWell.py --no-mosaic                # 不啟動監看牆
 #   python VAS_DWell.py --device cuda              # 指定推論裝置 (預設自動偵測 GPU)
 #   python VAS_DWell.py --no-modbus                # 不啟動內建 Modbus TCP Server
+#   python VAS_DWell.py --no-gui                    # 不自動開啟警報監看視窗 (AlarmMonitor.py)
 #   python VAS_DWell.py --snapshot-dir X --log-dir Y --modbus-port 5020   # 改警報相關輸出位置
 #
-# 需要套件: pip install opencv-python ultralytics flask pymodbus (torch 由 ultralytics 一併安裝)
+# 預設會自動把 AlarmMonitor.py (專案根目錄，獨立 tkinter 視窗) 當子行程啟動，輪詢 log/快照目錄即時
+# 顯示警報清單+最新快照縮圖，方便在 Windows 上不用盯著命令列視窗監看；--no-gui 可關閉這個行為。
+#
+# 需要套件: pip install opencv-python ultralytics flask pymodbus pillow (torch 由 ultralytics 一併安裝)
 #
 # 設定檔:
 #   DWell.json    串流來源與警戒區資料的唯一來源 (DWell_Plot.py 產生)，key 是 RTSP URL (=camera_id)，
@@ -32,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -59,6 +64,7 @@ def run_inference_loop(
     log_dir: str,
     snapshot_dir: str,
     modbus_server: ModbusAlarmServer | None,
+    reload_event: threading.Event,
 ) -> None:
     last_zone_check = time.monotonic()
     while not stop_event.is_set():
@@ -87,6 +93,19 @@ def run_inference_loop(
                     bbox=bbox,
                     modbus_server=modbus_server,
                 )
+
+            # object_size/dwell_seconds 等調過的設定每 60 秒會自動檢查一次 mtime 撿起來；
+            # AlarmMonitor.py 的「重新載入設定」按鈕打 mosaic_server 的 /reload 把這個 event 設起來，
+            # 不用等到下一次自動檢查，但實際重新載入動作仍然留在這個 (唯一會動 tracker 字典的)
+            # inference thread 裡做，避免跟 Flask 的 request thread 同時改到同一份字典。
+            if reload_event.is_set():
+                reload_event.clear()
+                if pipeline.zone_loader.check_reload():
+                    pipeline.sync_cameras()
+                    print("[VAS_DWell] 手動觸發重新載入：DWell.json 已重新載入", flush=True)
+                else:
+                    print("[VAS_DWell] 手動觸發重新載入：DWell.json 沒有異動，略過", flush=True)
+                last_zone_check = time.monotonic()
 
             now = time.monotonic()
             if now - last_zone_check >= ZONE_RELOAD_INTERVAL:
@@ -133,6 +152,9 @@ def main() -> None:
     parser.add_argument(
         "--no-modbus", action="store_true", help="不啟動 Modbus TCP Server (警報只印出+存log+存快照)"
     )
+    parser.add_argument(
+        "--no-gui", action="store_true", help="不自動開啟警報監看視窗 (AlarmMonitor.py)"
+    )
     args = parser.parse_args()
 
     try:
@@ -165,30 +187,12 @@ def main() -> None:
         f"本次啟動 {len(camera_ids)} 支"
     )
 
-    pool = CameraReaderPool(camera_ids, target_fps=args.target_fps)
-    pool.start()
-
-    pipeline = BatchInferenceLoop(zone_loader, active_camera_ids=camera_ids, device=args.device)
-    print(f"[VAS_DWell] 推論裝置: {pipeline.device}")
-
-    modbus_server = None
-    if not args.no_modbus:
-        modbus_server = ModbusAlarmServer(host=args.modbus_host, port=args.modbus_port)
-        try:
-            modbus_server.start()
-            print(f"[VAS_DWell] Modbus TCP Server: {args.modbus_host}:{args.modbus_port}")
-        except OSError as e:
-            print(f"警告: Modbus TCP Server 啟動失敗 ({e})，警報仍會印出+存log+存快照", flush=True)
-            modbus_server = None
-
+    # SIGINT handler 要在任何 thread/process 啟動前就註冊好：萬一啟動期間 (下面的 try 區塊內)
+    # 使用者就按 Ctrl+C，若還沒註冊，Python 預設行為是直接丟 KeyboardInterrupt 往外炸，會跳過
+    # 下面 finally 的清理，讓已經啟動的 gui_process (真子行程，Windows 上不會跟著父行程自動死掉)
+    # 變成孤兒視窗。
     stop_event = threading.Event()
-    inference_thread = threading.Thread(
-        target=run_inference_loop,
-        args=(pipeline, pool, stop_event, args.log_dir, args.snapshot_dir, modbus_server),
-        daemon=True,
-        name="batch_inference_loop",
-    )
-    inference_thread.start()
+    reload_event = threading.Event()
 
     def handle_sigint(_sig, _frame):
         print("\n[VAS_DWell] 收到中斷訊號，準備關閉...")
@@ -196,26 +200,76 @@ def main() -> None:
 
     signal.signal(signal.SIGINT, handle_sigint)
 
-    if not args.no_mosaic:
-        mosaic_thread = threading.Thread(
-            target=mosaic_server.run,
-            args=(pool, zone_loader, pipeline, "0.0.0.0", args.mosaic_port),
-            daemon=True,
-            name="mosaic_server",
-        )
-        mosaic_thread.start()
-        print(f"[VAS_DWell] 監看牆: http://localhost:{args.mosaic_port}/")
-
-    print("[VAS_DWell] 系統已啟動，按 Ctrl+C 結束")
+    pool = None
+    gui_process = None
     try:
+        pool = CameraReaderPool(camera_ids, target_fps=args.target_fps)
+        pool.start()
+
+        pipeline = BatchInferenceLoop(zone_loader, active_camera_ids=camera_ids, device=args.device)
+        print(f"[VAS_DWell] 推論裝置: {pipeline.device}")
+
+        modbus_server = None
+        if not args.no_modbus:
+            modbus_server = ModbusAlarmServer(host=args.modbus_host, port=args.modbus_port)
+            try:
+                modbus_server.start()
+                print(f"[VAS_DWell] Modbus TCP Server: {args.modbus_host}:{args.modbus_port}")
+            except OSError as e:
+                print(f"警告: Modbus TCP Server 啟動失敗 ({e})，警報仍會印出+存log+存快照", flush=True)
+                modbus_server = None
+
+        inference_thread = threading.Thread(
+            target=run_inference_loop,
+            args=(pipeline, pool, stop_event, args.log_dir, args.snapshot_dir, modbus_server, reload_event),
+            daemon=True,
+            name="batch_inference_loop",
+        )
+        inference_thread.start()
+
+        if not args.no_mosaic:
+            mosaic_thread = threading.Thread(
+                target=mosaic_server.run,
+                args=(pool, zone_loader, pipeline, "0.0.0.0", args.mosaic_port),
+                kwargs={"stop_event": stop_event, "reload_event": reload_event},
+                daemon=True,
+                name="mosaic_server",
+            )
+            mosaic_thread.start()
+            print(f"[VAS_DWell] 監看牆: http://localhost:{args.mosaic_port}/")
+
+        # 最後才啟動 AlarmMonitor.py 子行程：它的「即時監看」分頁一開視窗就會去連
+        # mosaic_server 的 /stream，排在 mosaic_thread 之後才能讓第一次連線就接得上，
+        # 不用等它內建的 2 秒重試。
+        if not args.no_gui:
+            gui_script = Path(__file__).resolve().parent / "AlarmMonitor.py"
+            gui_args = [
+                sys.executable, str(gui_script),
+                "--log-dir", args.log_dir,
+                "--snapshot-dir", args.snapshot_dir,
+                "--mosaic-port", str(args.mosaic_port),
+            ]
+            if args.no_mosaic:
+                gui_args.append("--no-stream")
+            try:
+                gui_process = subprocess.Popen(gui_args)
+                print("[VAS_DWell] 已啟動警報監看視窗 (AlarmMonitor.py)")
+            except OSError as e:
+                print(f"警告: 警報監看視窗啟動失敗 ({e})，警報仍會印出+存log+存快照", flush=True)
+                gui_process = None
+
+        print("[VAS_DWell] 系統已啟動，按 Ctrl+C 結束")
         while not stop_event.is_set():
             time.sleep(1.0)
     except KeyboardInterrupt:
         stop_event.set()
-
-    print("[VAS_DWell] 停止攝影機執行緒...")
-    pool.stop()
-    print("[VAS_DWell] 結束")
+    finally:
+        print("[VAS_DWell] 停止攝影機執行緒...")
+        if pool is not None:
+            pool.stop()
+        if gui_process is not None and gui_process.poll() is None:
+            gui_process.terminate()
+        print("[VAS_DWell] 結束")
 
 
 if __name__ == "__main__":

@@ -90,8 +90,9 @@ EVO 事件 API / 推播待補）
 | `Module/zone_loader.py` | 讀取 `DWell.json`（key=RTSP URL），依實際 substream 解析度把正規化座標換算成像素座標，支援熱重載 |
 | `Module/alarm.py` | 警報通知：print + 寫 log + 存快照 + 呼叫 `modbus_server.pulse_coil()`，EVO 事件回寫留待之後 |
 | `Module/modbus_server.py` | `VAS_DWell.py` 內建的 Modbus TCP Server（`pymodbus`），警報觸發時把對應 coil set 1、1 秒後自動 reset 0 |
-| `Module/mosaic_server.py` | 監看牆，Flask + MJPEG，2x2~6x6 可選網格，疊圖警戒多邊形+即時停留秒數+警報閃爍 |
+| `Module/mosaic_server.py` | 監看牆，Flask + MJPEG，2x2~6x6 可選網格（`/stream?grid=N`，另可加 `camera=<index>` 指定 1x1 要看哪一支）+疊圖警戒多邊形+即時停留秒數+警報閃爍；另提供 `/cameras`（攝影機清單）、`/reload`、`/shutdown` 三個給 `AlarmMonitor.py` 遠端控制用的 endpoint（見下方補充說明） |
 | `Module/test_dwell.py` | `dwell.py` 的 pytest 單元測試（7 項全過） |
+| `AlarmMonitor.py`（專案根目錄） | 警報監看視窗，獨立 tkinter GUI。上方工具列有「重新載入設定」「結束所有程式」兩個按鈕；兩個分頁：即時監看（當 HTTP client 接 `mosaic_server.py` 的 `/stream?grid=N`，1x1/2x2/3x3 切換，另有「攝影機」下拉選單可指定 1x1 只看哪一支）+ 警報記錄（輪詢 `log/`＋`SnapShot/` 顯示即時警報清單+最新快照縮圖）；`VAS_DWell.py` 預設自動當子行程啟動（`--no-gui` 關閉），不 import 本專案任何 Python 程式碼 |
 | `DWell_Plot.py`（專案根目錄） | 電子圍籬多邊形點位標註 GUI，獨立執行，產生/編輯 `DWell.json`（見第六節） |
 | `IP_RTSP2.txt`（專案根目錄） | **只有 `DWell_Plot.py` 用**，是畫多邊形時可選的攝影機清單；`VAS_DWell.py` 不會直接讀這個檔案 |
 | `DWell.json`（專案根目錄） | **`VAS_DWell.py` 串流來源與警戒區資料的唯一來源**：key=RTSP URL 本身就是 camera_id 也是連線位址，value 含多邊形點位（正規化座標 0~1）/線條樣式/停留門檻/物件尺寸/選填 modbus_address |
@@ -102,6 +103,15 @@ EVO 事件 API / 推播待補）
 
 ### 補充：各模組的非顯而易見設計細節
 
+- **`VAS_DWell.py` 啟動/關閉流程**：`main()` 把 `signal.signal(SIGINT, ...)` 擺在任何 thread/process
+  啟動之前就註冊好，接著把「建立 `pool`/`pipeline`/`modbus_server`/推論執行緒/`mosaic` 執行緒/
+  `AlarmMonitor.py` 子行程」到「進入主迴圈」整段包進 `try/finally`——這樣不管是正常結束、Ctrl+C、
+  還是啟動期間任何一步丟例外，`finally` 都一定會執行 `pool.stop()` + `gui_process.terminate()`。
+  這是刻意的：`AlarmMonitor.py` 是真的子行程（不是 daemon thread），Windows 上父行程掛掉**不會**
+  自動連帶砍掉子行程，若 SIGINT handler 註冊太晚、或啟動流程沒有 `finally` 保護，中斷/例外發生時
+  已經開出來的 AlarmMonitor 視窗就會變孤兒行程繼續跑。`gui_process` 也刻意排在 `mosaic_thread`
+  之後才啟動，讓 AlarmMonitor 的「即時監看」分頁第一次連線 `/stream` 時 mosaic 已經在跑，不用等
+  它內建的 2 秒重試。
 - **`camera_reader.py`**：每個執行緒對應 `DWell.json` 一個 key（RTSP URL）；`cv2.CAP_PROP_BUFFERSIZE = 1`
   避免累積延遲幀；斷線重連加 2-5 秒隨機延遲避免多路攝影機同時重連造成瞬間負載；佇列滿了就丟掉最舊的
   一筆再塞新的，維持近即時性。若之後要自動探索攝影機 substream 網址（而非手動維護清單），可評估沿用
@@ -118,13 +128,64 @@ EVO 事件 API / 推播待補）
   控制）——選的格數超過目前啟動的攝影機數時，多出來的格子畫純黑空格，不是錯誤。整體畫布尺寸隨
   `grid_n` 而變，上方狀態列顯示 CPU/RAM/GPU 使用率與 VRAM（`psutil` + `pynvml`，抓不到 GPU 時該欄
   顯示 N/A，不會讓頁面掛掉）。無訊號格（攝影機有設定但斷線）顯示「NO SIGNAL」；原始尺寸跟 640x480
-  不同時的 `cv2.resize` 仍是直接縮放未做 letterbox，會扭曲長寬比（暫接受，見第七節待辦）。
+  不同時的 `cv2.resize` 仍是直接縮放未做 letterbox，會扭曲長寬比（暫接受，見第七節待辦）。`grid=1`
+  時額外支援 `camera=<index>` 參數，指定要看 `pool.readers` 裡第幾支（`grid>1` 時忽略這個參數，
+  維持原本固定順序的多宮格，不支援自由挑選組合）。
+- **`mosaic_server.py` 的遠端控制 endpoint**：`/cameras`（GET）回傳目前攝影機清單給
+  `AlarmMonitor.py` 的「攝影機」下拉選單用，只給 `index` + 用 `_camera_label()` 抽出來的純 IP，
+  不把 `camera_id`（完整 RTSP URL，可能含帳密）吐出去。`/reload`（POST）跟 `/shutdown`（POST）是
+  `AlarmMonitor.py` 工具列「重新載入設定」「結束所有程式」兩個按鈕打的——兩者行為刻意不同：
+  `/shutdown` 直接 `stop_event.set()`，因為 `threading.Event` 本身執行緒安全，讓 Flask 的 request
+  執行緒直接設沒有風險；`/reload` 則只設 `reload_event`，實際的 `zone_loader.check_reload()` +
+  `pipeline.sync_cameras()` 動作留到 `run_inference_loop`（唯一會動到 `_byte_trackers` 等 tracker
+  字典的執行緒）下一輪自己做，避免 Flask 的 request 執行緒跟 inference 執行緒同時改到同一份字典
+  產生競態。這兩個 endpoint 都定義在 `mosaic_server.create_app()`，所以**只在 `--no-mosaic` 沒有
+  被加的時候才存在**——`AlarmMonitor.py` 打不到時會跳錯誤訊息，並提示改 `DWell.json`（最多等 60
+  秒自動重載）或直接到主程式命令列按 Ctrl+C 這兩個替代方案。
 - **警報視覺提示**：該路攝影機只要有任一追蹤中的人 `alarmed=True`，就在多邊形範圍內疊一層 45 度
   紅色交叉網格（間距 50px，`cv2.fillPoly` 算出多邊形遮罩、`bitwise_and` 跟網格線的遮罩取交集，只在
   多邊形內部畫，`cv2.addWeighted` 半透明疊上去，不會動到 `camera_reader` 存的原始影格），每 0.5 秒
   閃爍一次；同時在該格右上角顯示不閃爍的常駐「警報中」紅字。因為要讓 0.5 秒的閃爍週期真的看得出來
   在閃，`mosaic_server` 的更新頻率是 2FPS（1 秒才更新一張的話，畫面只會隨機定格在亮或暗其中一種
   狀態，感覺不到閃爍）。
+- **`AlarmMonitor.py`**：刻意設計成不 import `VAS_DWell.py`/`Module/` 任何 Python 程式碼，只透過
+  「讀檔案」跟「打 HTTP」兩種方式間接耦合，所以才能用一般子行程（`subprocess.Popen`）啟動、也可以
+  完全獨立執行（甚至在另一台機器上監看）：
+  - **警報記錄分頁**：只讀 `alarm.py` 寫出的 log 文字格式（固定 regex 解析
+    `[時間] 警報: {camera_id} track_id={id} 已停留 {秒數} 秒`）跟推算出來的快照檔名規則。用 1 秒
+    輪詢（`root.after`）模擬 `tail -f`：記錄目前讀到的檔案 offset，每輪 seek 到該位置讀新增內容；
+    log 檔每天自動換檔（檔名含日期）這點靠「每輪都重算今天應該讀哪個檔名、跟記住的不同就切換並
+    重置 offset」來處理，不需要額外監聽檔案系統事件。啟動時會先讀今天已有的 log 內容回填清單
+    （上限 500 筆），之後只接新增的行。清單用 `ttk.Treeview`，新事件永遠插在最上面；點選任一列會
+    載入對應的快照縮圖（`PIL.Image.thumbnail` 等比例縮小），新事件自動選取並嘗試載入快照——若快照
+    還沒寫完（跟 log 比，`alarm.trigger()` 是先寫 log 再存快照，有極短暫的時間差），會延遲 0.5 秒
+    重試一次，還是沒有就顯示「找不到快照」而非報錯。跟 `alarm.py`/`mosaic_server.py` 同慣例：log
+    裡的 `camera_id` 是完整 RTSP URL（可能含帳密），畫面上一律只顯示用 regex 抓出來的純 IP。
+  - **即時監看分頁**：當一般 HTTP client 連去 `mosaic_server.py` 的 `/stream?grid=N`（MJPEG），
+    直接顯示監看牆已經疊好警戒多邊形+追蹤框+停留秒數+警報閃爍的畫面，不重算、不重新推論，純粹是
+    另一個顯示介面；提供 1x1/2x2/3x3 下拉切換（對應 `mosaic_server.py` 的 `GRID_OPTIONS`，該檔同步
+    加了 `1` 這個選項，網頁版監看牆現在也能選 1x1）。背景執行緒持續讀 HTTP 回應的位元組流，用 JPEG
+    SOI/EOI 標記（`\xff\xd8`...`\xff\xd9`）直接切出每一張畫面，不解析 multipart 的 boundary/
+    Content-Type 標頭——這些標頭是純 ASCII 文字，不會剛好出現這兩個位元組序列，比自己刻一個完整
+    multipart parser 簡單可靠；只保留「最新一張」，舊的直接丟棄，不會累積。主執行緒每 200ms 輪詢一次
+    背景執行緒存的最新 JPEG bytes 來解碼+更新畫面（`ImageTk.PhotoImage` 等 Tk 物件一定要在主執行緒
+    建立）。連線失敗或 `mosaic_server` 還沒啟動時會每 2 秒自動重試，不會讓視窗卡住或跳例外；
+    `VAS_DWell.py` 用 `--no-mosaic` 關掉監看牆時會自動傳 `--no-stream` 給這支程式，直接停用整個
+    分頁（顯示提示文字），不會白白重試連線。視窗關閉時（`WM_DELETE_WINDOW`）要先把背景執行緒停掉、
+    設定「已關閉」旗標讓兩個分頁各自的輪詢迴圈都不再呼叫 `root.after()` 重新排程，否則 Tk 視窗
+    銷毀後排程還在跑，`after` callback 觸發時會因為找不到底層 widget 而在 stderr 印出
+    `invalid command name` 這種雜訊（不是例外、不會讓程式當掉，但很醜，所以才加這個旗標處理）。
+    「顯示方式」下拉旁邊另有「攝影機」下拉選單：背景執行緒 `_CameraListFetcher` 對
+    `mosaic_server.py` 的 `/cameras` 做輪詢直到成功一次為止（攝影機清單執行期間不會變，成功一次
+    就夠，不像畫面串流要一直接），選單值是 `"{index}: {IP}"`；選了某一項會自動把「顯示方式」切到
+    1x1 並用 `/stream?grid=1&camera=<index>` 重新連線，因為挑單一支攝影機只有在 1x1 單格檢視才有
+    意義。
+  - **工具列（兩個分頁上方，隨時可見）**：「重新載入設定」「結束所有程式」兩個按鈕，分別 POST
+    `mosaic_server.py` 的 `/reload`／`/shutdown`。兩者都只在 `--no-mosaic` 沒加的時候才打得到；
+    打不到時跳出錯誤訊息，並附上替代方案（改 `DWell.json` 等 60 秒自動重載、或到主程式命令列按
+    Ctrl+C）。「結束所有程式」會先跳確認對話框，POST 成功後呼叫跟視窗右上角叉叉一樣的
+    `_on_close()`（連動停止背景執行緒、關閉自己的視窗），讓 `VAS_DWell.py` 主程式照原本的
+    `stop_event` 流程正常結束，不是用殺行程的方式強制關閉。
 
 ---
 

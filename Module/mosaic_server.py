@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+import threading
 import time
 
 import cv2
@@ -37,7 +38,7 @@ except Exception:
 CELL_W = 640
 CELL_H = 480
 STATUS_BAR_H = 30
-GRID_OPTIONS = (2, 3, 4, 5, 6)
+GRID_OPTIONS = (1, 2, 3, 4, 5, 6)
 DEFAULT_GRID_N = 2
 # 警報網格要用 0.5 秒為週期閃爍，畫面更新速度至少要跟閃爍週期一樣快才「看得到」在閃——
 # 原本 32 路純監看只給 1FPS 就夠 (見 VAS_DWell.md 第三節)，但一旦要疊圖閃爍效果，1 秒一張只會隨機
@@ -182,13 +183,20 @@ def build_mosaic(
     zone_loader: ZoneLoader,
     pipeline: BatchInferenceLoop,
     grid_n: int = DEFAULT_GRID_N,
+    camera_index: int | None = None,
 ) -> np.ndarray:
     canvas_w = CELL_W * grid_n
     canvas_h = STATUS_BAR_H + CELL_H * grid_n
     canvas = np.zeros((canvas_h, canvas_w, 3), dtype=np.uint8)
     _draw_status_bar(canvas, canvas_w, pipeline.device)
 
-    camera_ids = list(pool.readers.keys())[: grid_n * grid_n]
+    all_ids = list(pool.readers.keys())
+    # 單一格 (1x1) 時才支援指定攝影機 (AlarmMonitor.py 的「攝影機」下拉選單)；2x2 以上維持固定順序
+    # 顯示前 N*N 支，不支援自由挑選組合，避免跟原本的網格邏輯混在一起。
+    if grid_n == 1 and camera_index is not None and 0 <= camera_index < len(all_ids):
+        camera_ids = [all_ids[camera_index]]
+    else:
+        camera_ids = all_ids[: grid_n * grid_n]
     for idx in range(grid_n * grid_n):
         row, col = divmod(idx, grid_n)
 
@@ -244,7 +252,22 @@ def _parse_grid_n(raw: str | None) -> int:
     return n if n in GRID_OPTIONS else DEFAULT_GRID_N
 
 
-def create_app(pool: CameraReaderPool, zone_loader: ZoneLoader, pipeline: BatchInferenceLoop) -> Flask:
+def _parse_camera_index(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def create_app(
+    pool: CameraReaderPool,
+    zone_loader: ZoneLoader,
+    pipeline: BatchInferenceLoop,
+    stop_event: threading.Event | None = None,
+    reload_event: threading.Event | None = None,
+) -> Flask:
     app = Flask(__name__)
 
     @app.route("/")
@@ -259,15 +282,23 @@ def create_app(pool: CameraReaderPool, zone_loader: ZoneLoader, pipeline: BatchI
             "</body></html>"
         )
 
+    @app.route("/cameras")
+    def cameras():
+        # 給 AlarmMonitor.py 的「攝影機」下拉選單用：camera_id 本身是 RTSP URL (可能含帳密)，
+        # 這裡只回傳 index + 用來定位 /stream?camera=<index> 的純 IP 標籤，不把完整 URL 吐出去。
+        ids = list(pool.readers.keys())
+        return {"cameras": [{"index": i, "label": _camera_label(cid)} for i, cid in enumerate(ids)]}
+
     @app.route("/stream")
     def stream():
         grid_n = _parse_grid_n(request.args.get("grid"))
+        camera_index = _parse_camera_index(request.args.get("camera"))
 
         def generate():
             interval = 1.0 / UPDATE_FPS
             while True:
                 start = time.monotonic()
-                canvas = build_mosaic(pool, zone_loader, pipeline, grid_n=grid_n)
+                canvas = build_mosaic(pool, zone_loader, pipeline, grid_n=grid_n, camera_index=camera_index)
                 ok, jpeg = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 if ok:
                     yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n"
@@ -275,6 +306,27 @@ def create_app(pool: CameraReaderPool, zone_loader: ZoneLoader, pipeline: BatchI
                 time.sleep(max(0.0, interval - elapsed))
 
         return Response(generate(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
+    @app.route("/reload", methods=["POST"])
+    def reload_config():
+        # 實際重新載入的動作故意不在這個 Flask request 執行緒裡做：zone_loader/pipeline 的
+        # tracker 字典平常只有 VAS_DWell.py 的 inference thread 會動，這裡只負責把 reload_event
+        # 設起來，交給 inference thread 下一輪自己 check_reload()，避免兩個執行緒同時改到
+        # 同一份 tracker 字典 (AlarmMonitor.py 的「重新載入設定」按鈕打這支)。
+        if reload_event is None:
+            return {"error": "此次啟動未提供 reload_event，無法觸發重新載入"}, 501
+        reload_event.set()
+        return {"queued": True}
+
+    @app.route("/shutdown", methods=["POST"])
+    def shutdown():
+        # threading.Event.set() 本身就是執行緒安全的，不像 /reload 需要繞到 inference thread 做，
+        # 直接在這個 request 執行緒設 stop_event 讓 VAS_DWell.py 主迴圈退出即可
+        # (AlarmMonitor.py 的「結束所有程式」按鈕打這支)。
+        if stop_event is None:
+            return {"error": "此次啟動未提供 stop_event，無法遠端結束"}, 501
+        stop_event.set()
+        return {"ok": True}
 
     return app
 
@@ -285,6 +337,8 @@ def run(
     pipeline: BatchInferenceLoop,
     host: str = "0.0.0.0",
     port: int = 5000,
+    stop_event: threading.Event | None = None,
+    reload_event: threading.Event | None = None,
 ) -> None:
-    app = create_app(pool, zone_loader, pipeline)
+    app = create_app(pool, zone_loader, pipeline, stop_event=stop_event, reload_event=reload_event)
     app.run(host=host, port=port, threaded=True)
