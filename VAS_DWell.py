@@ -124,6 +124,7 @@ def run_inference_loop(
 
 
 def main() -> None:
+    start_time = time.monotonic()  # 給 mosaic_server 的 /uptime 用，量的是主程式從這裡開始算的執行時間
     parser = argparse.ArgumentParser(description="電子圍籬人形駐留偵測系統")
     parser.add_argument(
         "--dwell-json", default=DWELL_JSON, help=f"串流來源+警戒區設定檔 (預設: {DWELL_JSON})"
@@ -299,7 +300,7 @@ def main() -> None:
             mosaic_thread = threading.Thread(
                 target=mosaic_server.run,
                 args=(pool, zone_loader, pipeline, "0.0.0.0", args.mosaic_port),
-                kwargs={"stop_event": stop_event, "reload_event": reload_event},
+                kwargs={"stop_event": stop_event, "reload_event": reload_event, "start_time": start_time},
                 daemon=True,
                 name="mosaic_server",
             )

@@ -38,9 +38,10 @@ pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0+cu1
 ## 目錄結構
 
 - 專案根目錄：`VAS_DWell.py`（主程式）、`DWell.json`（唯一設定檔）、`yolov8n.pt`（模型權重）、
-  `AlarmMonitor.py`（警報監看視窗，獨立 tkinter GUI，上方工具列同一列放「重新載入設定」「結束所有
-  程式」兩個按鈕（打 `mosaic_server.py` 的 `/reload`／`/shutdown`），接著是「顯示方式」「攝影機」
-  下拉選單＋「擷圖」按鈕（把目前監看畫面存成 `Capture/Capture_{顯示方式}_{時間戳記}.jpg`）；兩個
+  `AlarmMonitor.py`（警報監看視窗，獨立 tkinter GUI，上方工具列同一列由左到右依序放「顯示方式」
+  「攝影機」下拉選單、「擷圖」按鈕（把目前監看畫面存成 `Capture/Capture_{顯示方式}_{時間戳記}.jpg`）、
+  「重新載入設定」「結束所有程式」兩個按鈕（打 `mosaic_server.py` 的 `/reload`／`/shutdown`），
+  最右側顯示主程式已連線運行時間（打 `/uptime`）；兩個
   分頁：「即時監看」當 HTTP client 連去 `mosaic_server.py` 的 `/stream?grid=N` 顯示監看牆畫面
   （1x1/2x2/3x3 切換，可指定 1x1 只看哪一支）；「警報記錄」輪詢 `log/`＋`SnapShot/` 顯示即時警報
   清單+最新快照縮圖，雙擊清單項目用系統預設看圖軟體開啟完整原圖。`VAS_DWell.py` 預設自動啟動為
@@ -119,11 +120,12 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   人形的即時停留秒數（讀 `BatchInferenceLoop.get_latest_tracks()`），上方另有 CPU/RAM/GPU 效能列
   （`psutil`+`pynvml`，兩者都隨 `ultralytics` 一併裝好，不用另外 `pip install`）；網頁上方下拉選單可
   切換 2x2~6x6 顯示方式（`/stream?grid=N`，`grid=1` 時另可加 `camera=<index>` 指定要看哪一支），選的
-  格數超過目前 `--max-cameras` 啟動的攝影機數時多出來的格子畫空白，不是錯誤；另提供三個給
+  格數超過目前 `--max-cameras` 啟動的攝影機數時多出來的格子畫空白，不是錯誤；另提供四個給
   `AlarmMonitor.py` 用的 endpoint——`/cameras`（GET，攝影機清單，只給 index+IP 不含帳密）、
   `/reload`（POST，觸發重新載入 `DWell.json`，實際動作留給 inference thread 做避免跨執行緒競態）、
-  `/shutdown`（POST，設 `stop_event` 讓 `VAS_DWell.py` 走正常關閉流程）——這三個都定義在 Flask app
-  裡，`--no-mosaic` 時不存在
+  `/shutdown`（POST，設 `stop_event` 讓 `VAS_DWell.py` 走正常關閉流程）、`/uptime`（GET，回傳
+  `VAS_DWell.py` `main()` 開始到現在經過的秒數，給 `AlarmMonitor.py` 工具列顯示已連線運行時間用）
+  ——這四個都定義在 Flask app 裡，`--no-mosaic` 時不存在
 - `health_logger.py`：背景執行緒，預設每 60 秒（`--health-log-interval` 可改，`--no-health-log`
   關閉）記一筆 CPU/RAM/GPU/VRAM（`psutil`+`pynvml`，跟 `mosaic_server.py` 的效能列同一套邏輯，但
   獨立一份、`--no-mosaic` 時也能繼續記）/全機網路流量（`psutil.net_io_counters()` 兩次取樣差值，
@@ -201,6 +203,18 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   可選擇仍要儲存流程；留空累積停留秒數會存成 JSON `null`（對應停用）。用隱藏 `tk.Tk()` root +
   monkeypatch `messagebox`/`save_dwell_data` 的方式驗證過存檔/讀取邏輯（含舊格式 `DWell.json`
   沒有這三個欄位時正確 fallback 成預設值），沒有啟動真的攝影機串流
+- 2026-12-11（修復 `AlarmMonitor.py` 警報記錄 regex 不符 + 新增已執行時間顯示）：上一輪
+  `alarm.py` 把 log 訊息從「已停留」改成依 `event.reason` 標示「連續停留」/「累積停留」後，忘了
+  同步改 `AlarmMonitor.py` 自己維護的那份 `_LOG_LINE_RE`（兩邊故意不共用程式碼，各自保留一份），
+  導致新格式的 log 行完全比對不到，警報記錄分頁停更——用當天真實的 `log/Alarm_log_2026-12-11.log`
+  重現後確認並修好。另外新增「已連線運行時間」顯示：`mosaic_server.py` 新增 `/uptime`（GET，回傳
+  `VAS_DWell.py` `main()` 開始到現在經過的秒數）、`VAS_DWell.py` 在 `main()` 最前面記錄
+  `start_time` 並透過 `mosaic_thread` 的 kwargs 傳給 `mosaic_server.run()`；`AlarmMonitor.py`
+  工具列最右側新增顯示，背景 `_UptimeFetcher` 每 15 秒跟伺服器同步一次基準值，畫面上每秒更新的
+  數字靠「基準 + 本地經過時間」在前端自己累加，不用每秒都發 HTTP request。跟 `/cameras`
+  一樣只在 `enable_stream`（對應 `--no-mosaic` 沒加）時才啟用。用假的 HTTP server 模擬遞增的
+  `/uptime` 回應驗證過本地累加邏輯正確，也用真的 `VAS_DWell.py`（0 支攝影機、`--no-modbus`、
+  `--no-gui`，純粹驗證這個功能）跑過確認 `/uptime` 回傳值隨時間正確遞增
 
 ## 離線安裝打包（在本專案目錄之外，上一層）
 

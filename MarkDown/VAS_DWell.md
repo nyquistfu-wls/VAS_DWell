@@ -90,10 +90,10 @@ EVO 事件 API / 推播待補）
 | `Module/zone_loader.py` | 讀取 `DWell.json`（key=RTSP URL），依實際 substream 解析度把正規化座標換算成像素座標，支援熱重載 |
 | `Module/alarm.py` | 警報通知：print + 寫 log + 存快照 + 呼叫 `modbus_server.pulse_coil()`，EVO 事件回寫留待之後 |
 | `Module/modbus_server.py` | `VAS_DWell.py` 內建的 Modbus TCP Server（`pymodbus`），警報觸發時把對應 coil set 1、1 秒後自動 reset 0 |
-| `Module/mosaic_server.py` | 監看牆，Flask + MJPEG，2x2~6x6 可選網格（`/stream?grid=N`，另可加 `camera=<index>` 指定 1x1 要看哪一支）+疊圖警戒多邊形+即時停留秒數+警報閃爍；另提供 `/cameras`（攝影機清單）、`/reload`、`/shutdown` 三個給 `AlarmMonitor.py` 遠端控制用的 endpoint（見下方補充說明） |
+| `Module/mosaic_server.py` | 監看牆，Flask + MJPEG，2x2~6x6 可選網格（`/stream?grid=N`，另可加 `camera=<index>` 指定 1x1 要看哪一支）+疊圖警戒多邊形+即時停留秒數+警報閃爍；另提供 `/cameras`（攝影機清單）、`/reload`、`/shutdown`、`/uptime`（主程式已執行秒數）四個給 `AlarmMonitor.py` 遠端控制/顯示用的 endpoint（見下方補充說明） |
 | `Module/health_logger.py` | 背景執行緒，定時記 CPU/RAM/GPU/VRAM/全機網路流量/攝影機連線數/`frame_queue` 深度到每日 CSV（`--health-log-interval`/`--no-health-log`，見下方補充說明） |
 | `Module/test_dwell.py` | `dwell.py` 的 pytest 單元測試（7 項全過） |
-| `AlarmMonitor.py`（專案根目錄） | 警報監看視窗，獨立 tkinter GUI。上方工具列同一列放「重新載入設定」「結束所有程式」兩個按鈕，加上「顯示方式」「攝影機」下拉選單＋「擷圖」按鈕（存到 `Capture/`）；兩個分頁：即時監看（當 HTTP client 接 `mosaic_server.py` 的 `/stream?grid=N`，1x1/2x2/3x3 切換，可指定 1x1 只看哪一支）+ 警報記錄（輪詢 `log/`＋`SnapShot/` 顯示即時警報清單+最新快照縮圖，雙擊清單項目用系統預設看圖軟體開啟完整原圖）；`VAS_DWell.py` 預設自動當子行程啟動（`--no-gui` 關閉），不 import 本專案任何 Python 程式碼 |
+| `AlarmMonitor.py`（專案根目錄） | 警報監看視窗，獨立 tkinter GUI。上方工具列同一列由左到右放「顯示方式」「攝影機」下拉選單、「擷圖」按鈕（存到 `Capture/`）、「重新載入設定」「結束所有程式」兩個按鈕，最右側顯示主程式已連線運行時間；兩個分頁：即時監看（當 HTTP client 接 `mosaic_server.py` 的 `/stream?grid=N`，1x1/2x2/3x3 切換，可指定 1x1 只看哪一支）+ 警報記錄（輪詢 `log/`＋`SnapShot/` 顯示即時警報清單+最新快照縮圖，雙擊清單項目用系統預設看圖軟體開啟完整原圖）；`VAS_DWell.py` 預設自動當子行程啟動（`--no-gui` 關閉），不 import 本專案任何 Python 程式碼 |
 | `DWell_Plot.py`（專案根目錄） | 電子圍籬多邊形點位標註 GUI，獨立執行，產生/編輯 `DWell.json`（見第六節） |
 | `IP_RTSP2.txt`（專案根目錄） | **只有 `DWell_Plot.py` 用**，是畫多邊形時可選的攝影機清單；`VAS_DWell.py` 不會直接讀這個檔案 |
 | `DWell.json`（專案根目錄） | **`VAS_DWell.py` 串流來源與警戒區資料的唯一來源**：key=RTSP URL 本身就是 camera_id 也是連線位址，value 含多邊形點位（正規化座標 0~1）/線條樣式/停留門檻/物件尺寸/選填 modbus_address |
@@ -154,7 +154,14 @@ EVO 事件 API / 推播待補）
   字典的執行緒）下一輪自己做，避免 Flask 的 request 執行緒跟 inference 執行緒同時改到同一份字典
   產生競態。這兩個 endpoint 都定義在 `mosaic_server.create_app()`，所以**只在 `--no-mosaic` 沒有
   被加的時候才存在**——`AlarmMonitor.py` 打不到時會跳錯誤訊息，並提示改 `DWell.json`（最多等 60
-  秒自動重載）或直接到主程式命令列按 Ctrl+C 這兩個替代方案。
+  秒自動重載）或直接到主程式命令列按 Ctrl+C 這兩個替代方案。2026-12-11 新增 `/uptime`（GET），
+  回傳 `VAS_DWell.py` `main()` 一開始（比 `mosaic_thread` 自己啟動還早一點，含攝影機/YOLO 模型
+  載入時間）到現在經過的秒數，給 `AlarmMonitor.py` 工具列最右側顯示「已連線運行時間」用；
+  `AlarmMonitor.py` 不會每秒打一次這個 endpoint，背景 `_UptimeFetcher` 每 15 秒同步一次基準值，
+  畫面上每秒更新的數字是「上次同步的基準 + 本地經過時間」在前端自己累加，不是每次顯示更新都發
+  HTTP request。跟其他三個 endpoint 一樣，同樣只在 `--no-mosaic` 沒加時才存在，沒有管道時工具列
+  直接顯示「執行時間: --」（不會跳錯誤訊息，純粹是資訊顯示，跟 `/reload`/`/shutdown` 操作失敗時
+  跳錯誤訊息的嚴重程度不同）。
 - **`health_logger.py`**：獨立於 `mosaic_server.py` 之外（`--no-mosaic` 時也會繼續記），只依賴
   `CameraReaderPool`，不依賴 `BatchInferenceLoop`/`zone_loader`。CPU 用
   `psutil.cpu_percent(interval=None)`——每次呼叫回報的是「跟上次呼叫之間」那段時間的平均值而非
@@ -175,7 +182,10 @@ EVO 事件 API / 推播待補）
   「讀檔案」跟「打 HTTP」兩種方式間接耦合，所以才能用一般子行程（`subprocess.Popen`）啟動、也可以
   完全獨立執行（甚至在另一台機器上監看）：
   - **警報記錄分頁**：只讀 `alarm.py` 寫出的 log 文字格式（固定 regex 解析
-    `[時間] 警報: {camera_id} track_id={id} 已停留 {秒數} 秒`）跟推算出來的快照檔名規則。用 1 秒
+    `[時間] 警報: {camera_id} track_id={id} (連續|累積)停留 {秒數} 秒`——2026-12-10 `alarm.py`
+    改成依 `event.reason` 標示「連續」/「累積」後，這裡的 `_LOG_LINE_RE` 若沒跟著改會完全比對不到
+    任何新格式的 log 行，警報記錄分頁因此整個停更，這是真的發生過的 bug，兩邊各自維護一份 regex
+    就必須同步改，沒有共用程式碼可以強制一致）跟推算出來的快照檔名規則。用 1 秒
     輪詢（`root.after`）模擬 `tail -f`：記錄目前讀到的檔案 offset，每輪 seek 到該位置讀新增內容；
     log 檔每天自動換檔（檔名含日期）這點靠「每輪都重算今天應該讀哪個檔名、跟記住的不同就切換並
     重置 offset」來處理，不需要額外監聽檔案系統事件。啟動時會先讀今天已有的 log 內容回填清單
@@ -201,24 +211,28 @@ EVO 事件 API / 推播待補）
     設定「已關閉」旗標讓兩個分頁各自的輪詢迴圈都不再呼叫 `root.after()` 重新排程，否則 Tk 視窗
     銷毀後排程還在跑，`after` callback 觸發時會因為找不到底層 widget 而在 stderr 印出
     `invalid command name` 這種雜訊（不是例外、不會讓程式當掉，但很醜，所以才加這個旗標處理）。
-  - **工具列（兩個分頁上方，隨時可見，全部擠在同一列）**：「重新載入設定」「結束所有程式」兩個
-    按鈕分別 POST `mosaic_server.py` 的 `/reload`／`/shutdown`（兩者都只在 `--no-mosaic` 沒加的
-    時候才打得到；打不到時跳出錯誤訊息，並附上替代方案——改 `DWell.json` 等 60 秒自動重載、或到
-    主程式命令列按 Ctrl+C）。「結束所有程式」會先跳確認對話框，POST 成功後呼叫跟視窗右上角叉叉
-    一樣的 `_on_close()`（連動停止背景執行緒、關閉自己的視窗），讓 `VAS_DWell.py` 主程式照原本的
-    `stop_event` 流程正常結束，不是用殺行程的方式強制關閉。`enable_stream` 為真時（沒加
-    `--no-mosaic`/`--no-stream`），同一列後面接著放「顯示方式」「攝影機」兩個下拉選單跟「擷圖」
-    按鈕——這幾個控制元件原本放在「即時監看」分頁內部自己的一列，後來改放進最上面這個全域工具列，
-    不管目前切到哪個分頁都看得到、都能操作：
+  - **工具列（兩個分頁上方，隨時可見，全部擠在同一列，由左到右排列）**：`enable_stream` 為真時
+    （沒加 `--no-mosaic`/`--no-stream`）最前面放「顯示方式」「攝影機」兩個下拉選單——這幾個控制
+    元件原本放在「即時監看」分頁內部自己的一列，後來改放進最上面這個全域工具列，不管目前切到哪個
+    分頁都看得到、都能操作：
     - 「顯示方式」下拉：1x1/2x2/3x3 切換（同即時監看分頁說明）。
     - 「攝影機」下拉：背景執行緒 `_CameraListFetcher` 對 `mosaic_server.py` 的 `/cameras` 做輪詢
       直到成功一次為止（攝影機清單執行期間不會變，成功一次就夠，不像畫面串流要一直接），選單值是
       `"{index}: {IP}"`；選了某一項會自動把「顯示方式」切到 1x1 並用
       `/stream?grid=1&camera=<index>` 重新連線，因為挑單一支攝影機只有在 1x1 單格檢視才有意義。
-    - 「擷圖」按鈕：直接把 `_MjpegClient` 手上最新一張 JPEG bytes（已經是 `mosaic_server` 疊好
-      多邊形/框線/停留秒數的畫面，1x1 時就是單一支的畫面、2x2/3x3 時就是整個宮格畫面）原封不動寫
-      進 `Capture/Capture_{顯示方式}_{YYYYMMDD_HHMMSS}.jpg`（目錄不存在會自動建立，`.gitignore`
-      已排除），不經過 PIL 重新編碼，省事也不會有二次壓縮的畫質損失。
+
+    接著是連線狀態文字，再隔一條分隔線後接「擷圖」按鈕——直接把 `_MjpegClient` 手上最新一張 JPEG
+    bytes（已經是 `mosaic_server` 疊好多邊形/框線/停留秒數的畫面，1x1 時就是單一支的畫面、2x2/3x3
+    時就是整個宮格畫面）原封不動寫進 `Capture/Capture_{顯示方式}_{YYYYMMDD_HHMMSS}.jpg`（目錄不存在
+    會自動建立，`.gitignore` 已排除），不經過 PIL 重新編碼，省事也不會有二次壓縮的畫質損失。
+    然後是「重新載入設定」「結束所有程式」兩個按鈕（這兩個按鈕不受 `enable_stream` 限制，一定會
+    顯示），分別 POST `mosaic_server.py` 的 `/reload`／`/shutdown`（兩者都只在 `--no-mosaic` 沒加的
+    時候才打得到；打不到時跳出錯誤訊息，並附上替代方案——改 `DWell.json` 等 60 秒自動重載、或到
+    主程式命令列按 Ctrl+C）。「結束所有程式」會先跳確認對話框，POST 成功後呼叫跟視窗右上角叉叉
+    一樣的 `_on_close()`（連動停止背景執行緒、關閉自己的視窗），讓 `VAS_DWell.py` 主程式照原本的
+    `stop_event` 流程正常結束，不是用殺行程的方式強制關閉。操作回饋文字（`control_status_var`）
+    緊接在這兩個按鈕後面顯示。最右側（`side="right"`，不受左側元件數量影響）固定顯示主程式已連線
+    運行時間（`uptime_var`，`enable_stream` 為真時才有）。
 
 ---
 

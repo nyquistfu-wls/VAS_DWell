@@ -57,10 +57,12 @@ STREAM_POLL_MS = 200
 STREAM_RECONNECT_DELAY = 2.0
 STREAM_READ_CHUNK = 4096
 STREAM_BUF_LIMIT = 2_000_000  # 連續讀不到完整 JPEG 時的緩衝區安全上限，避免壞資料流讓它無限長大
+UPTIME_POLL_INTERVAL_SEC = 15.0  # 多久跟 mosaic_server 的 /uptime 同步一次基準值
+UPTIME_DISPLAY_INTERVAL_MS = 1000  # 工具列上的「已執行時間」文字多久在地端重新整理一次
 
 _LOG_LINE_RE = re.compile(
     r"^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] 警報: (?P<camera_id>.+?) "
-    r"track_id=(?P<track_id>\d+) 已停留 (?P<dwell>[\d.]+) 秒$"
+    r"track_id=(?P<track_id>\d+) (?:連續|累積)停留 (?P<dwell>[\d.]+) 秒$"
 )
 _IP_RE = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 
@@ -164,6 +166,59 @@ class _CameraListFetcher:
                 time.sleep(STREAM_RECONNECT_DELAY)
 
 
+class _UptimeFetcher:
+    """背景執行緒：定期打 mosaic_server 的 /uptime，取得主程式 (VAS_DWell.py) 已執行秒數。
+
+    跟 _MjpegClient 一樣持續重試 (不像 _CameraListFetcher 只抓一次就停)，因為執行秒數本身會一直
+    變動；但不用像畫面串流一樣每秒打一次，每隔 UPTIME_POLL_INTERVAL_SEC 打一次就夠——畫面上顯示的
+    秒數用「上次成功抓到的基準值 + 本地經過時間」換算，不用每次顯示更新都重新發 HTTP request。
+    """
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self._lock = threading.Lock()
+        self._base_uptime: float | None = None  # 上次成功取得的 uptime_sec
+        self._base_monotonic: float | None = None  # 對應的本地 time.monotonic() 時間點
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def current_uptime(self) -> float | None:
+        """估算目前主程式已執行秒數；從未成功抓到過 (或 --no-mosaic) 回傳 None。"""
+        with self._lock:
+            if self._base_uptime is None:
+                return None
+            return self._base_uptime + (time.monotonic() - self._base_monotonic)
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                with urllib.request.urlopen(self.url, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                with self._lock:
+                    self._base_uptime = float(data["uptime_sec"])
+                    self._base_monotonic = time.monotonic()
+            except Exception:  # noqa: BLE001 - 背景執行緒，任何例外都只是繼續重試
+                pass
+            if self._stop_event.wait(UPTIME_POLL_INTERVAL_SEC):
+                break
+
+
+def _format_uptime(seconds: float) -> str:
+    seconds = int(seconds)
+    days, rem = divmod(seconds, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    if days > 0:
+        return f"{days}天 {hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
 class AlarmMonitor:
     def __init__(
         self,
@@ -190,6 +245,7 @@ class AlarmMonitor:
         self._camera_fetcher: _CameraListFetcher | None = None
         self._cameras: list[dict] = []
         self._cameras_loaded = False
+        self._uptime_fetcher: _UptimeFetcher | None = None
         self._closed = False
 
         root.title("VAS_DWell 警報監看")
@@ -198,14 +254,8 @@ class AlarmMonitor:
 
         toolbar = ttk.Frame(root)
         toolbar.pack(fill="x", padx=8, pady=(8, 0))
-        ttk.Button(toolbar, text="重新載入設定", command=self._on_reload_clicked).pack(side="left")
-        ttk.Button(toolbar, text="結束所有程式", command=self._on_shutdown_clicked).pack(
-            side="left", padx=(8, 0)
-        )
 
         if self.enable_stream:
-            ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=10)
-
             ttk.Label(toolbar, text="顯示方式:").pack(side="left")
             self.grid_var = tk.StringVar(value=DEFAULT_GRID_CHOICE)
             grid_combo = ttk.Combobox(
@@ -222,17 +272,32 @@ class AlarmMonitor:
             self.camera_combo.pack(side="left", padx=(4, 12))
             self.camera_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_camera_change())
 
-            ttk.Button(toolbar, text="擷圖", command=self._on_capture_clicked).pack(
-                side="left", padx=(0, 12)
-            )
-
             self.stream_status_var = tk.StringVar(value="連線中...")
-            ttk.Label(toolbar, textvariable=self.stream_status_var).pack(side="left")
+            ttk.Label(toolbar, textvariable=self.stream_status_var).pack(side="left", padx=(0, 12))
+
+            ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=10)
+
+            ttk.Button(toolbar, text="擷圖", command=self._on_capture_clicked).pack(side="left")
+
+        ttk.Button(toolbar, text="重新載入設定", command=self._on_reload_clicked).pack(
+            side="left", padx=(8, 0)
+        )
+        ttk.Button(toolbar, text="結束所有程式", command=self._on_shutdown_clicked).pack(
+            side="left", padx=(8, 0)
+        )
 
         self.control_status_var = tk.StringVar(value="")
         ttk.Label(toolbar, textvariable=self.control_status_var, foreground="#666").pack(
             side="left", padx=(12, 0)
         )
+
+        if self.enable_stream:
+            # 工具列最右側：主程式 (VAS_DWell.py) 已連線運行的時間，跟其他控制元件一樣不管切到
+            # 哪個分頁都看得到；用 side="right" 固定貼右邊，不受左側元件數量變動影響。
+            self.uptime_var = tk.StringVar(value="執行時間: --")
+            ttk.Label(toolbar, textvariable=self.uptime_var, foreground="#666").pack(
+                side="right", padx=(0, 4)
+            )
 
         notebook = ttk.Notebook(root)
         notebook.pack(fill="both", expand=True)
@@ -252,6 +317,8 @@ class AlarmMonitor:
             self._poll_stream()
             self._start_camera_fetch()
             self._poll_camera_list()
+            self._start_uptime_fetch()
+            self._poll_uptime()
 
     def _on_close(self) -> None:
         self._closed = True
@@ -259,6 +326,8 @@ class AlarmMonitor:
             self._mjpeg_client.stop()
         if self._camera_fetcher is not None:
             self._camera_fetcher.stop()
+        if self._uptime_fetcher is not None:
+            self._uptime_fetcher.stop()
         self.root.destroy()
 
     # ---------------------------------------------------------------- 全域控制 (重新載入/結束)
@@ -352,6 +421,20 @@ class AlarmMonitor:
                 if values:
                     self.camera_var.set(values[0])
         self.root.after(1000, self._poll_camera_list)
+
+    def _uptime_url(self) -> str:
+        return f"http://{self.mosaic_host}:{self.mosaic_port}/uptime"
+
+    def _start_uptime_fetch(self) -> None:
+        self._uptime_fetcher = _UptimeFetcher(self._uptime_url())
+        self._uptime_fetcher.start()
+
+    def _poll_uptime(self) -> None:
+        if self._closed:
+            return
+        uptime = None if self._uptime_fetcher is None else self._uptime_fetcher.current_uptime()
+        self.uptime_var.set("執行時間: --" if uptime is None else f"執行時間: {_format_uptime(uptime)}")
+        self.root.after(UPTIME_DISPLAY_INTERVAL_MS, self._poll_uptime)
 
     def _selected_camera_index(self) -> int | None:
         value = self.camera_var.get()

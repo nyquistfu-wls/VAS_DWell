@@ -267,6 +267,7 @@ def create_app(
     pipeline: BatchInferenceLoop,
     stop_event: threading.Event | None = None,
     reload_event: threading.Event | None = None,
+    start_time: float | None = None,
 ) -> Flask:
     app = Flask(__name__)
 
@@ -328,6 +329,15 @@ def create_app(
         stop_event.set()
         return {"ok": True}
 
+    @app.route("/uptime")
+    def uptime():
+        # 給 AlarmMonitor.py 工具列顯示「已連線運行時間」用：量的是 VAS_DWell.py 主程式 main()
+        # 一開始 (比 mosaic_server 自己啟動還早一點，含攝影機/YOLO 模型載入時間) 到現在經過的秒數，
+        # 不是這個 Flask request 或 mosaic_thread 自己的存活時間。
+        if start_time is None:
+            return {"error": "此次啟動未提供 start_time，無法回報執行時間"}, 501
+        return {"uptime_sec": time.monotonic() - start_time}
+
     return app
 
 
@@ -339,6 +349,9 @@ def run(
     port: int = 5000,
     stop_event: threading.Event | None = None,
     reload_event: threading.Event | None = None,
+    start_time: float | None = None,
 ) -> None:
-    app = create_app(pool, zone_loader, pipeline, stop_event=stop_event, reload_event=reload_event)
+    app = create_app(
+        pool, zone_loader, pipeline, stop_event=stop_event, reload_event=reload_event, start_time=start_time
+    )
     app.run(host=host, port=port, threaded=True)
