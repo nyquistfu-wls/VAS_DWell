@@ -343,6 +343,16 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   驗證過的組合一致），不是原設計的 CPU 版——因為目標正式機是 RTX 4060 Ti，需要 GPU 推論；
   細節與「驅動版本跟開發機不同時要怎麼辦」見 `Offline_Src_VAS_DWell/README.txt`（在上述
   `D:\Python Backup\...` 路徑下，不是本專案同層目錄）
+- **2026-12-17 重新打包**：補上 2026-12-17 熱影像整合後新增的檔案——`Build_Offline_VAS_DWell.py`
+  的 `APP_FILES` 原本漏了 `Module/thermal_detector.py`/`thermal_tracker.py`/
+  `test_thermal_detector.py`/`test_thermal_integration.py`，`ROOT_FILES`/`ROOT_FILE_TEMPLATES`
+  漏了 `IP_RTSP_Thermal.txt`，都已補上（連同 `使用說明.txt`／`_selftest.py` 內文字同步提到彩色/
+  熱影像兩份 RTSP 清單）。熱影像偵測只用 `opencv-python`/`numpy`，兩者都已在既有
+  `requirements.txt` 裡，**不需要新增任何套件**。重新打包＋從 wheels 離線安裝＋`_selftest.py`
+  驗證過，16 項全過（比之前多一項，因為自我檢查新增了 `IP_RTSP_Thermal.txt` 存在性檢查）；另外
+  手動確認過打包出來的可攜式 Python 能正常 `import thermal_detector`/`thermal_tracker`、
+  `torch.cuda.is_available()` 仍為 `True`。尚未用這個重新打包的版本接上真實攝影機做端對端驗證
+  （見下方「待辦」熱影像相關項目，仍待實體熱影像攝影機到位）
 
 ## 待辦
 
