@@ -49,13 +49,25 @@ pip install --index-url https://download.pytorch.org/whl/cu126 torch==2.13.0+cu1
   控制（工具列的重新載入/結束按鈕也會因為打不到 `mosaic_server.py` 而跳錯誤訊息），也可獨立執行）、
   `DWell_Plot.py`／`VMS_Modbus.py`（獨立 GUI 小工具，原從 `..\Luxriot` 複製，該目錄已準備移除，
   見上方歷史淵源說明）、
-  `IP_RTSP2.txt`（`DWell_Plot.py` 的攝影機來源清單，見上方外部依賴關係第 3 點）
+  `IP_RTSP2.txt`／`IP_RTSP_Thermal.txt`（`DWell_Plot.py` 的攝影機來源清單，分別對應彩色/熱影像
+  兩種攝影機類型，見上方外部依賴關係第 3 點與下方「已完成」2026-12-16 項目）
 - `Module/`：子功能模組 —— `camera_reader.py`、`detector.py`、`dwell.py`、`zone_loader.py`、
-  `alarm.py`、`modbus_server.py`、`mosaic_server.py`、`health_logger.py`、`test_dwell.py`
+  `alarm.py`、`modbus_server.py`、`mosaic_server.py`、`health_logger.py`、`thermal_detector.py`、
+  `thermal_tracker.py`、`test_dwell.py`、`test_thermal_detector.py`、`test_thermal_integration.py`
+- `.claude/skills/thermal-person-detection/`：熱影像人形偵測的 Claude Code skill（`SKILL.md`+
+  `references/`+`scripts/`+`tests/`），來源與現場驗證紀錄見
+  `MarkDown/熱影像攝影機人形偵測與警戒區入侵警報.md`（114R269 北門2 案場，Hanwha TNM-C4960TD）、
+  `MarkDown/熱影像人形警戒/交接給VSCode_Claude.md`（原始交接指令）；`Module/thermal_detector.py`／
+  `thermal_tracker.py` 是依這個 skill 的 `scripts/thermal_detector.py`／`thermal_alarm.py`（只取
+  追蹤部分）整合進本專案的版本，細節見下方「已完成」2026-12-17 項目
 - `MarkDown/`：`VAS_DWell.md` 是**唯一**現行架構/規格總覽文件（2026-12-09 重整，含模組清單、
   `dwell.py` 核心規格、設定檔格式、待辦）；`archive/` 底下是開發前的原始研究稿與需求筆記
   （`電子圍籬分析.md`、`dwell_py_開發指導方針.md`、`VAS_DWell_Update.md`），內容已全部整合進
-  `VAS_DWell.md`，只留作歷史參考、不再更新
+  `VAS_DWell.md`，只留作歷史參考、不再更新。`熱影像攝影機人形偵測與警戒區入侵警報.md`／
+  `熱影像人形警戒/交接給VSCode_Claude.md` 是另一個案場（114R269 北門2）的熱影像人形偵測研究/
+  現場驗證紀錄跟交接指令，2026-12-17 已依這份交接指令把對應的 thermal-person-detection skill
+  整合進本專案（見下方「已完成」），這兩份文件本身不是本專案的規格總覽，暫不整合進
+  `VAS_DWell.md`，留作原始來源參考
 - `SnapShot/`、`log/`、`Capture/`：執行期輸出（警報快照、每日警報 log+系統健康度 log、手動擷圖），
   gitignore，第一次執行/第一次按擷圖自動建立
 
@@ -84,15 +96,40 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
 ## 模組說明
 
 - `camera_reader.py`：每支攝影機一個執行緒讀 RTSP，8FPS 節流、斷線自動重連
-- `detector.py`：YOLOv8n 批次偵測（`model.predict()`）+ 每支攝影機各自一個獨立 `BYTETracker` 實例——
-  **沒有直接用 `model.track()`**，因為傳入解碼後的 numpy 影格清單時，ultralytics 只會建立一個共用
-  tracker 給全部影格用，32 路的追蹤身分會混在一起；改成手動逐路呼叫 `BYTETracker.update()` 才正確。
-  `BatchInferenceLoop` 另外開放幾個運算資源調校參數（對應 `VAS_DWell.py` 的
-  `--batch-size`/`--batch-timeout`/`--half`/`--max-vram-fraction`/`--cpu-threads`）：`half` 只有
-  裝置是 cuda 時才會真的生效（建構子裡強制 `half and device != "cpu"`，CPU 上 FP16 反而會變慢/報錯）；
-  `max_vram_fraction` 用 `torch.cuda.set_per_process_memory_fraction()`，只對這個行程自己的 PyTorch
-  allocator 有效，限制的是「這個程式最多用多少」而不是「其他程式還能用多少」；`cpu_threads` 只有
-  `--device cpu` 時才會套用（`torch.set_num_threads()`+`cv2.setNumThreads()`），GPU 模式下不受影響
+- `detector.py`：`BatchInferenceLoop` 依每支攝影機的 `zone.camera_type`（見 `zone_loader.py`）完全
+  分流——`"color"` 彩色走 YOLOv8n 批次偵測（`model.predict()`）+ 每支攝影機各自一個獨立 `BYTETracker`
+  實例；`"thermal"` 熱影像完全不進 YOLO batch，逐路呼叫 `thermal_detector.ThermalPersonDetector` +
+  `thermal_tracker.SimpleTracker`（細節見下方兩個模組與「已完成」2026-12-17 項目），兩條路徑最後都
+  轉成同一種 `TrackSnapshot`／`dwell.DwellEvent`，共用同一套 `dwell.py`/`alarm.py`/`mosaic_server.py`/
+  `modbus_server.py`，這幾個模組完全不需要知道偵測是哪條路徑做的。
+  彩色路徑**沒有直接用 `model.track()`**，因為傳入解碼後的 numpy 影格清單時，ultralytics 只會建立
+  一個共用 tracker 給全部影格用，32 路的追蹤身分會混在一起；改成手動逐路呼叫 `BYTETracker.update()`
+  才正確。`BatchInferenceLoop` 另外開放幾個運算資源調校參數（對應 `VAS_DWell.py` 的
+  `--batch-size`/`--batch-timeout`/`--half`/`--max-vram-fraction`/`--cpu-threads`，只影響彩色路徑的
+  YOLO 推論，熱影像路徑是純 CPU/OpenCV 不吃這些參數）：`half` 只有裝置是 cuda 時才會真的生效（建構子
+  裡強制 `half and device != "cpu"`，CPU 上 FP16 反而會變慢/報錯）；`max_vram_fraction` 用
+  `torch.cuda.set_per_process_memory_fraction()`，只對這個行程自己的 PyTorch allocator 有效，限制的
+  是「這個程式最多用多少」而不是「其他程式還能用多少」；`cpu_threads` 只有 `--device cpu` 時才會套用
+  （`torch.set_num_threads()`+`cv2.setNumThreads()`），GPU 模式下不受影響。`camera_type` 熱重載變動
+  時（彩色↔熱影像互換）會連帶整組重建該路的偵測/追蹤狀態（跟 `dwell_seconds` 等參數變動時重建
+  `DwellTracker` 是同一套機制）；camera_type 不變但熱影像的 `thermal_detector_overrides` 變了，只
+  重建 `ThermalPersonDetector`，`SimpleTracker` 的追蹤身分不受影響
+- `thermal_detector.py`：`ThermalPersonDetector`（無狀態，純 OpenCV/NumPy，不吃 GPU），人體在熱影像
+  中呈現「高亮 + 表面平滑（局部標準差低）+ 直立外形」，用這三個特徵排除天空縫隙/葉片等同樣明亮但
+  紋理雜亂的背景；移植自 thermal-person-detection skill，原理/參數/現場驗證見
+  `MarkDown/熱影像攝影機人形偵測與警戒區入侵警報.md`。**刻意不用 YOLOv8n 偵測熱影像人形**——COCO
+  是可見光訓練，實測會漏掉明顯的白色人形、又把深色樹幹誤判成 person（見該 .md 第 2.1 節），2026-12-16
+  原本想靠 `camera_type` 只調整 ByteTrack 信心門檻讓熱影像沿用 YOLO 的做法已被這份現場驗證結果推翻
+  （見下方「待辦」）。`DetectorConfig` 的各項參數都以 640x480（`detector.py` 的
+  `THERMAL_PROC_W`/`THERMAL_PROC_H`）為基準校正，可用 `DWell.json` 該路攝影機底下選填的
+  `thermal_detector` 子物件逐路覆寫（見 `zone_loader.Zone.thermal_detector_overrides`），目前
+  `DWell_Plot.py` 還沒有對應的輸入框
+- `thermal_tracker.py`：`SimpleTracker`，熱影像專用的簡易 IoU 追蹤器（關聯 + 連續 `confirm_frames`
+  幀命中才視為確認人形），取代彩色路徑的 `BYTETracker`——`ThermalPersonDetector` 的偵測結果沒有 YOLO
+  那種可以餵給 ByteTrack 兩段式關聯的穩定信心值分布。只保留追蹤本身，警戒區判斷／停留計時／警報輸出
+  都交給既有的 `zone_loader.py`/`dwell.py`/`alarm.py`（沒有搬 skill 原本 `thermal_alarm.py` 裡功能
+  重複的 `Zone`/`AlarmManager`/`draw`）。`track_id` 從 1 起算，每支攝影機各自一個實例，數字範圍可能
+  跟 `BYTETracker` 的 id 重疊，但 `DwellTracker` 以 `(camera_id, track_id)` 為鍵，不會互相干擾
 - `dwell.py`：純邏輯的停留計時判斷模組（`DwellTracker`），有 `Module/test_dwell.py` 完整 pytest 覆蓋
   （12 項全過）。兩種互相獨立的觸發條件：**連續**停留達 `dwell_seconds` 秒，或**累積**（選填，
   `cumulative_seconds` 未設定則停用）在 `cumulative_window_seconds` 滑動窗口內累積在區內時間達
@@ -101,7 +138,12 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   狀態，重新出現時從原本時間點繼續算，避免遮擋/斷線幾百毫秒就讓本該觸發的停留測不到
 - `zone_loader.py`：讀 `DWell.json`，把正規化比例座標的多邊形點位換算回各攝影機實際解析度；
   `cumulative_seconds`/`cumulative_window_seconds`/`occlusion_grace_seconds` 都是選填欄位，沒設定
-  時分別預設 `None`（累積規則停用）/`60.0`/`3.0`，現有 `DWell.json` 不用改就能相容
+  時分別預設 `None`（累積規則停用）/`60.0`/`3.0`，現有 `DWell.json` 不用改就能相容；`camera_type`
+  （`"color"` 彩色/`"thermal"` 熱影像）也是選填欄位，沒設定或值不合法都 fallback 成 `"color"`
+  （不合法時額外印警告），`detector.py` 依這個欄位完全分流偵測管線（彩色 YOLO、熱影像
+  `ThermalPersonDetector`，見上方模組說明）；`thermal_detector_overrides`（對應 DWell.json 該路
+  攝影機底下選填的 `thermal_detector` 子物件）原樣存成 dict，沒有這個欄位時是空字典，不驗證內容
+  （未知/打錯的鍵名留給 `detector.py` 組 `DetectorConfig` 時再印警告忽略，見 `_make_thermal_config()`）
 - `alarm.py`：警報觸發時三件事都做——print + 寫入 `log/Alarm_log_{YYYY-MM-DD}.log`（依事件時間戳記
   自動每日換檔，`--log-dir` 可改目錄）；存一張快照到
   `SnapShot/Alarm_{camera_ip}_{YYYYMMDD_HHMMSS}.jpg`（`--snapshot-dir` 可改目錄，疊警戒多邊形+觸發者
@@ -215,6 +257,66 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   一樣只在 `enable_stream`（對應 `--no-mosaic` 沒加）時才啟用。用假的 HTTP server 模擬遞增的
   `/uptime` 回應驗證過本地累加邏輯正確，也用真的 `VAS_DWell.py`（0 支攝影機、`--no-modbus`、
   `--no-gui`，純粹驗證這個功能）跑過確認 `/uptime` 回傳值隨時間正確遞增
+- 2026-12-11（離線安裝包更新）：重跑 `Build_Offline_VAS_DWell.py`，把上面幾輪（累積停留規則、
+  資源調校、系統健康度 log、AlarmMonitor log regex 修復+已連線運行時間顯示）同步進
+  `../VAS_DWell_離線安裝/`；過程中發現 `Offline_Src_VAS_DWell/` 實際不在腳本預設的上一層路徑，
+  改在 `D:\Python Backup\網路攝影機功能\Offline_Src_VAS_DWell`（細節見下方「離線安裝打包」一節），
+  改用 `--python-dir`/`--wheels-dir` 指到那裡重新打包＋從 wheels 離線安裝，`9_自我檢查.bat`
+  （直接跑 `_selftest.py`，`.bat` 檔名中文在部分終端機工具下會有編碼問題）15 項全過，含
+  `torch 2.13.0+cu126`、`torch.cuda.is_available()` 正常
+- 2026-12-16（彩色/熱影像攝影機類型）：`DWell.json` 新增選填欄位 `camera_type`（`"color"` 彩色，
+  預設值/`"thermal"` 熱影像），`zone_loader.py` 解析時沒設定或值不合法都 fallback 成 `"color"`
+  （不合法時印警告，現有 4 支攝影機不用改就能相容）；`detector.py` 新增 `TRACKER_THRESHOLD_PROFILES`，
+  每支攝影機各自的 `BYTETracker` 依 `camera_type` 套用不同信心門檻（熱影像放寬，因為 YOLOv8n 是用
+  可見光 COCO 訓練，熱影像人形偵測信心值普遍偏低，數值僅為初始經驗值，之後有實體熱影像攝影機可
+  再調整），`TRACK_INPUT_CONF`（餵進 `model.predict()` 的批次層級門檻）改成動態取所有 profile 中
+  最低的 `track_low_thresh`；`camera_type` 熱重載時變動會連帶重建該路 `BYTETracker`（跟既有
+  `dwell_seconds` 等參數變動時重建 `DwellTracker` 同一套機制，見 `sync_cameras()`）。`DWell_Plot.py`
+  新增「攝影機類型」單選鈕（彩色/熱影像），切換時改讀各自一份的來源清單——新增
+  `IP_RTSP_Thermal.txt`（熱影像攝影機清單，目前尚無實體熱影像攝影機，先放空白範例待補），既有
+  `IP_RTSP2.txt` 維持只放彩色攝影機；存檔時把目前選的類型寫進該路攝影機的 `camera_type`，讀取
+  既有攝影機資料時單選鈕會改顯示該路實際存檔的類型（不會觸發來源清單重新載入）。只用假資料驗證過
+  `zone_loader.py` 的 fallback/警告邏輯跟 `detector.py` 的 `_make_tracker()`/`TRACK_INPUT_CONF`
+  門檻切換，沒有實體熱影像攝影機可供端對端測試。**2026-12-17 已被下面這項取代**：這個「熱影像仍送
+  YOLO、只是放寬 ByteTrack 信心門檻」的做法被同一位使用者在另一個案場（114R269 北門2）的現場驗證
+  結果推翻——COCO YOLOv8n 對熱影像不可靠，`TRACKER_THRESHOLD_PROFILES` 已從 `detector.py` 移除，
+  `camera_type` 欄位本身保留，但現在是完全分流到不同偵測器，不是只調 YOLO 門檻
+- 2026-12-17（熱影像改用專用特徵偵測，取代 YOLO 門檻分流）：使用者帶著另一個案場（114R269 北門2，
+  Hanwha TNM-C4960TD 熱像+可見光雙感測器）已經現場驗證過的 `thermal-person-detection` skill
+  （`.claude/skills/thermal-person-detection/`，見 `MarkDown/熱影像攝影機人形偵測與警戒區入侵警報.md`
+  與 `MarkDown/熱影像人形警戒/交接給VSCode_Claude.md` 的交接指令）要求整合進本專案。核心結論：
+  COCO YOLOv8n 對熱影像不可靠（該 .md 第 2.1 節實測：漏掉明顯白色人形、把深色樹幹誤判成 person），
+  改用不吃 GPU 的形狀特徵偵測——人體在白熱畫面呈現「高亮+表面平滑（局部標準差低）+直立外形」，藉此
+  排除同樣明亮但紋理雜亂的天空縫隙/樹冠。
+  新增 `Module/thermal_detector.py`（`ThermalPersonDetector`，無狀態單幀偵測，移植自 skill 的
+  `scripts/thermal_detector.py`，演算法/參數完全比照：自適應亮度門檻+局部標準差遮罩+形態學+連通
+  元件+垂直碎塊合併+外形篩選，固定在 640x480 處理解析度下校正）、`Module/thermal_tracker.py`
+  （`SimpleTracker`，只移植 skill `scripts/thermal_alarm.py` 的 IoU 追蹤部分，不搬它自帶的
+  `Zone`/`AlarmManager`/`draw`——警戒區判斷/停留計時/警報輸出改成共用本專案既有的
+  `zone_loader.Zone`/`dwell.DwellTracker`/`alarm.py`，這樣 `mosaic_server.py`、`alarm.py`、
+  `modbus_server.py`、`AlarmMonitor.py`、`VAS_DWell.py` 主迴圈完全不用改一行，都是透過既有的
+  `BatchInferenceLoop.get_latest_tracks()`/`DwellEvent` 介面銜接）。
+  `Module/detector.py` 的 `BatchInferenceLoop` 新增 `_process_one_thermal()`，依 `camera_type`
+  完全分流（不是像 2026-12-16 那樣只調 ByteTrack 門檻讓熱影像仍進 YOLO batch）：彩色攝影機照舊組
+  batch 丟 `model.predict()`；熱影像攝影機逐路呼叫 `ThermalPersonDetector.detect()` +
+  `SimpleTracker.update()`，偵測結果縮放回原始影格解析度再轉成跟彩色路徑一樣的 `TrackSnapshot`。
+  位置判斷熱影像刻意用**腳點**（框底中心）而非彩色路徑用的重心——熱影像下半身溫度較低時框常只到
+  上半身，用重心會把位置估得比實際腳點高（跟 skill 文件第 4.2 節的設計一致）。`sync_cameras()`
+  擴充成 `camera_type` 互換時整組重建偵測/追蹤狀態，只有 `thermal_detector_overrides`（新增的
+  `DWell.json` 選填子物件，見 `zone_loader.Zone`）變動時才只重建 `ThermalPersonDetector`。
+  新增 `Module/test_thermal_detector.py`（7 項，6 項移植自 skill 的 `tests/test_thermal_detector.py`
+  + 1 項新增的追蹤器確認/逾期刪除測試）、`Module/test_thermal_integration.py`（2 項端對端整合測試，
+  從合成熱影像畫面經真實 `ZoneLoader`+`BatchInferenceLoop._process_one_thermal()` 一路跑到
+  `DwellEvent` 觸發/不觸發），加上既有 `test_dwell.py` 12 項，`python -m pytest`（在 `Module/`
+  目錄下執行）共 21 項全過。另外用使用者稍早提供的 Hanwha TNM-C4960TD White Hot 截圖（瀏覽器
+  WebViewer 畫面裁切出影像區）驗證真實效果：有人形那張 `ThermalPersonDetector` 乾淨偵測出單一框
+  （score 0.78），明顯優於同一張截圖先前用 YOLOv8n 測試時拆成兩個重疊框、還把同一位置誤判成
+  23~25% 信心值 fire hydrant 的結果；無人背景那張畫面邊緣的葉縫天空仍會被判成一個候選框
+  （score 0.75，呼應 skill 文件記載的「已知限制：葉縫天空誤報」），但接上排除該區域的警戒多邊形後，
+  完整的 `_process_one_thermal()` 管線正確判斷 `inside=False`、全程不觸發任何 `DwellEvent`——證實
+  「偵測器本身不是萬無一失，但搭配正確劃設的警戒區多邊形，熱影像通道整體能正確判出人形、也不會對
+  已知的雜訊來源誤報」。受限於這是瀏覽器截圖、非即時 RTSP 串流、非正式驗證，仍待實體攝影機 RTSP
+  URL 到位後做連續運轉/夜間/雨天等情境測試（見下方「待辦」）
 
 ## 離線安裝打包（在本專案目錄之外，上一層）
 
@@ -224,15 +326,23 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
 
 - `../Build_Offline_VAS_DWell.py`：打包腳本（取代舊的 `Build_Offline.py`，路徑改成從上一層讀
   `VAS_DWell/` 底下的程式）
-- `../Offline_Src_VAS_DWell/`：打包素材（python.org embeddable 3.12.10 + wheels，獨立於原本
+- `Offline_Src_VAS_DWell/`：打包素材（python.org embeddable 3.12.10 + wheels，獨立於原本
   `..\Luxriot\Offline_Src`，不共用——因為 pymodbus 刻意釘在 3.6.9，新版 3.16.3 會把
-  `ModbusSlaveContext` 改名成 `ModbusDeviceContext` 導致 import 失敗）
+  `ModbusSlaveContext` 改名成 `ModbusDeviceContext` 導致 import 失敗）。**2026-12-11 確認**：
+  這個目錄實際不在腳本預設的 `../Offline_Src_VAS_DWell`（跟本專案同層的 `網路設備搜尋/` 下），
+  而是在完全另一個磁碟區的 `D:\Python Backup\網路攝影機功能\Offline_Src_VAS_DWell`——因為
+  python.org embeddable 包＋wheels（含 torch，共 2GB+ 二進位檔）刻意放在 Qsync 同步範圍之外，
+  不要佔雲端同步空間/不要被同步機制處理這種大型二進位檔。之後重跑打包腳本時要帶
+  `--python-dir "D:\Python Backup\網路攝影機功能\Offline_Src_VAS_DWell\python"`／
+  `--wheels-dir "D:\Python Backup\網路攝影機功能\Offline_Src_VAS_DWell\wheels"`，不能只用預設值
+  （預設值找不到會直接報錯中止，不會打包出不完整的東西，但也不會自動找到正確位置）
 - `../VAS_DWell_離線安裝/`：打包產出，`9_自我檢查.bat`（`_selftest.py`）15 項全過，用打包出來的
   可攜式 Python 實際跑過 `VAS_DWell.py --device cuda`，4 支真實攝影機中 2 支連線成功、
   **第一次實際觸發並驗證了一次真實 `DwellEvent` 警報**（print + log + 快照三者都正常寫入）
 - 目前 wheels 裡的 torch 是 **CUDA cu126 版**（`torch==2.13.0+cu126`，跟開發機 GTX 1660 Ti
   驗證過的組合一致），不是原設計的 CPU 版——因為目標正式機是 RTX 4060 Ti，需要 GPU 推論；
-  細節與「驅動版本跟開發機不同時要怎麼辦」見 `Offline_Src_VAS_DWell/README.txt`
+  細節與「驅動版本跟開發機不同時要怎麼辦」見 `Offline_Src_VAS_DWell/README.txt`（在上述
+  `D:\Python Backup\...` 路徑下，不是本專案同層目錄）
 
 ## 待辦
 
@@ -240,3 +350,16 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   那台機器實際的驅動版本是否跟 cu126 相容，詳見 `MarkDown/VAS_DWell.md`
 - `VMS_Modbus.py` 目前只是原從 Luxriot 複製過來參考（`..\Luxriot` 已準備移除，本專案這份是唯一
   版本），還沒決定要不要／怎麼改成本專案 `modbus_server.py` 的對應測試 client
+- 熱影像通道（`Module/thermal_detector.py`/`thermal_tracker.py`，見上方「已完成」2026-12-17 項目）
+  目前只用瀏覽器截圖驗證過，`IP_RTSP_Thermal.txt` 也還是空白範例，尚未接上真實攝影機——以下幾項
+  照抄自 `MarkDown/熱影像攝影機人形偵測與警戒區入侵警報.md` 第 10 節，接上真機後要做：
+  - 確認 Hanwha TNM-C4960TD 熱像通道實際的 RTSP profile（`rtsp://帳號:密碼@IP/<ch>/profile<N>/
+    media.smp`，`<ch>`/`<N>` 要在相機網頁後台確認，不要用猜的）
+  - 即時串流連續運轉測試（目前只測過單張靜態截圖，`thermal_tracker.SimpleTracker` 的
+    `confirm_frames`/`max_miss` 預設值是否適合實際 FPS 要現場驗證）
+  - 夜間畫面驗證（預期人體與背景溫差更大、效果更好，但沒實測過）
+  - 雨天、高溫午後（地面與人體溫差小，`DetectorConfig.hot_ratio`/`abs_min` 可能要調整）驗證
+  - 確認攝影機內建 AI 是否已支援熱像通道人形事件（若有，可能可以直接用相機端事件取代本專案的
+    `ThermalPersonDetector`，待評估）
+  - `DWell_Plot.py` 目前沒有 `thermal_detector_overrides`（`DWell.json` 的 `thermal_detector`
+    子物件）對應的輸入框，只能手動編輯 JSON——等實際需要現場調參再評估要不要補 GUI

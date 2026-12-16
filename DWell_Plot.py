@@ -3,14 +3,16 @@
 #
 # 使用方式:
 #   python DWell_Plot.py
-#   python DWell_Plot.py --source-file other_source.txt
+#   python DWell_Plot.py --source-file other_source.txt --thermal-source-file other_thermal.txt
 #
 # 需要套件: pip install opencv-python pillow
 #
 # 設定檔:
-#   IP_RTSP2.txt  串流來源清單 (預設)，每行一個 rtsp:// URL，# 開頭為註解
-#   DWell.json    多邊形資料儲存檔，以 RTSP URL 為 key，啟動時自動讀取既有資料，
-#                 每次儲存只更新目前這一路攝影機的區塊，其他攝影機資料不動
+#   IP_RTSP2.txt         彩色攝影機串流來源清單 (預設)，每行一個 rtsp:// URL，# 開頭為註解
+#   IP_RTSP_Thermal.txt  熱影像攝影機串流來源清單 (預設)，格式同上
+#   DWell.json           多邊形資料儲存檔，以 RTSP URL 為 key，啟動時自動讀取既有資料，
+#                        每次儲存只更新目前這一路攝影機的區塊 (含 camera_type 欄位記錄彩色/熱影像)，
+#                        其他攝影機資料不動
 #
 # 點位座標一律以 640x480 預覽畫面的像素值輸入/顯示，存檔時換算成 0~1 正規化比例，
 # 不受攝影機原始串流解析度影響。
@@ -34,8 +36,14 @@ from PIL import Image, ImageTk
 VIDEO_W, VIDEO_H = 640, 480
 POINT_HIT_RADIUS = 8  # 像素，滑鼠與已存在點位的命中容許距離 (拖曳移動點位用)
 DEFAULT_MODBUS_ADDRESS = 1
-DEFAULT_SOURCE_FILE = "IP_RTSP2.txt"
+DEFAULT_SOURCE_FILE_COLOR = "IP_RTSP2.txt"
+DEFAULT_SOURCE_FILE_THERMAL = "IP_RTSP_Thermal.txt"
 DWELL_JSON = "DWell.json"
+# 攝影機來源分成彩色 (可見光) / 熱影像兩種，各自一份串流來源清單 (見 IP_RTSP2.txt /
+# IP_RTSP_Thermal.txt)；存進 DWell.json 的 camera_type 欄位給 Module/detector.py 依類型
+# 套用不同的偵測信心門檻 (見 Module/detector.py 的 TRACKER_THRESHOLD_PROFILES)。
+CAMERA_TYPE_LABELS = {"color": "彩色", "thermal": "熱影像"}
+DEFAULT_CAMERA_TYPE = "color"
 DEFAULT_LINE_COLOR = (0, 255, 0)  # RGB，存檔與色彩選擇器都用 RGB
 DEFAULT_LINE_WIDTH = 2
 DEFAULT_DWELL_SECONDS = 5.0
@@ -167,13 +175,16 @@ class PointDialog(tk.Toplevel):
 
 
 class DWellApp:
-    def __init__(self, root, source_file):
+    def __init__(self, root, source_file_color, source_file_thermal):
         self.root = root
         root.title("DWell_Plot - 電子圍籬編輯器")
         root.geometry("1280x720")
         root.resizable(False, False)
 
-        self.source_file = source_file
+        # 每種攝影機類型各自記得自己目前用的來源清單路徑 (「選擇檔案」可個別覆寫)。
+        self._source_file_by_type = {"color": source_file_color, "thermal": source_file_thermal}
+        self.var_camera_type = tk.StringVar(value=DEFAULT_CAMERA_TYPE)
+        self.source_file = source_file_color
         self.sources = []
         self.stream = None
         self.current_url = None
@@ -194,7 +205,7 @@ class DWellApp:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.bind("<Escape>", self._on_escape)
 
-        self._load_source_file(source_file, initial=True)
+        self._load_source_file(source_file_color, initial=True)
         self._tick()
 
     # ---------- UI 建構 ----------
@@ -235,8 +246,17 @@ class DWellApp:
         self.root.grid_columnconfigure(1, minsize=1280 - VIDEO_W)
 
     def _build_source_panel(self, parent):
+        row0 = tk.Frame(parent)
+        row0.pack(fill="x", padx=8, pady=(8, 4))
+        tk.Label(row0, text="攝影機類型:").pack(side="left")
+        for value, label in CAMERA_TYPE_LABELS.items():
+            tk.Radiobutton(
+                row0, text=label, value=value, variable=self.var_camera_type,
+                command=self._on_camera_type_changed,
+            ).pack(side="left", padx=(6, 0))
+
         row1 = tk.Frame(parent)
-        row1.pack(fill="x", padx=8, pady=(8, 4))
+        row1.pack(fill="x", padx=8, pady=4)
         self.var_source_path = tk.StringVar(value=self.source_file)
         tk.Entry(row1, textvariable=self.var_source_path, state="readonly").pack(
             side="left", fill="x", expand=True
@@ -351,6 +371,7 @@ class DWellApp:
                 return
 
         self.source_file = path
+        self._source_file_by_type[self.var_camera_type.get()] = path
         self.sources = sources
         self.var_source_path.set(path)
         self.combo_camera["values"] = sources
@@ -369,6 +390,12 @@ class DWellApp:
         )
         if path:
             self._load_source_file(path)
+
+    def _on_camera_type_changed(self):
+        """切換「攝影機類型」單選鈕：改讀該類型自己的來源清單 (彩色/熱影像各一份，見
+        IP_RTSP2.txt / IP_RTSP_Thermal.txt)，不影響已存在攝影機各自存檔好的 camera_type。"""
+        path = self._source_file_by_type[self.var_camera_type.get()]
+        self._load_source_file(path)
 
     def _on_source_selected(self, url):
         if not url:
@@ -414,6 +441,9 @@ class DWellApp:
             self.var_occlusion_grace_seconds.set(
                 str(entry.get("occlusion_grace_seconds", DEFAULT_OCCLUSION_GRACE_SECONDS))
             )
+            # 反映這支攝影機實際存檔的類型 (不觸發 _on_camera_type_changed，純粹更新顯示用的選取狀態，
+            # 不重新載入來源清單)，跟目前「攝影機類型」單選鈕選的清單可能不同也沒關係。
+            self.var_camera_type.set(entry.get("camera_type", DEFAULT_CAMERA_TYPE))
         else:
             self.points = []
             self.line_color = DEFAULT_LINE_COLOR
@@ -505,6 +535,7 @@ class DWellApp:
             "cumulative_seconds": cumulative_seconds,
             "cumulative_window_seconds": cumulative_window_seconds,
             "occlusion_grace_seconds": occlusion_grace_seconds,
+            "camera_type": self.var_camera_type.get(),
         }
         try:
             save_dwell_data(DWELL_JSON, self.dwell_data)
@@ -787,7 +818,12 @@ class DWellApp:
 def main():
     parser = argparse.ArgumentParser(description="電子圍籬多邊形點位標註工具")
     parser.add_argument(
-        "--source-file", default=DEFAULT_SOURCE_FILE, help=f"串流來源清單路徑 (預設: {DEFAULT_SOURCE_FILE})"
+        "--source-file", default=DEFAULT_SOURCE_FILE_COLOR,
+        help=f"彩色攝影機串流來源清單路徑 (預設: {DEFAULT_SOURCE_FILE_COLOR})",
+    )
+    parser.add_argument(
+        "--thermal-source-file", default=DEFAULT_SOURCE_FILE_THERMAL,
+        help=f"熱影像攝影機串流來源清單路徑 (預設: {DEFAULT_SOURCE_FILE_THERMAL})",
     )
     args = parser.parse_args()
 
@@ -798,7 +834,7 @@ def main():
         pass
 
     root = tk.Tk()
-    DWellApp(root, args.source_file)
+    DWellApp(root, args.source_file, args.thermal_source_file)
     root.mainloop()
 
 

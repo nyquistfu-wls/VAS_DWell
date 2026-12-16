@@ -1,0 +1,3 @@
+# 可供 DWell_Plot.py 選取標註的「熱影像」攝影機 RTSP URL 清單（格式同 IP_RTSP2.txt）
+# 本專案只用 substream，不要填 mainstream；目前尚未有實體熱影像攝影機，先留空白範例待補
+# rtsp://user:pass@IP:port/path

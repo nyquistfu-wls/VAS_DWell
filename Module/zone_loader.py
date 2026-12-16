@@ -17,6 +17,8 @@ import numpy as np
 from dwell import DEFAULT_CUMULATIVE_WINDOW_SEC, DEFAULT_OCCLUSION_GRACE_SEC
 
 DWELL_JSON = "DWell.json"
+CAMERA_TYPES = ("color", "thermal")
+DEFAULT_CAMERA_TYPE = "color"
 
 
 @dataclass
@@ -45,6 +47,18 @@ class Zone:
     cumulative_seconds: float | None
     cumulative_window_seconds: float
     occlusion_grace_seconds: float  # 人形/追蹤短暫消失幾秒內不視為「已離開」，容忍遮擋或斷線漏偵測
+    # "color"（彩色可見光，預設）或 "thermal"（熱影像）；detector.py 依這個欄位完全分流偵測管線——
+    # 彩色走 YOLOv8n + BYTETracker，熱影像走 thermal_detector.ThermalPersonDetector +
+    # thermal_tracker.SimpleTracker（不送 YOLO，COCO 可見光訓練模型對熱影像不可靠，見
+    # MarkDown/熱影像攝影機人形偵測與警戒區入侵警報.md 第 2.1 節）。
+    camera_type: str
+    # 熱影像偵測器參數覆寫 (選填，只有 camera_type="thermal" 時有意義)：DWell.json 該路攝影機底下
+    # 的 "thermal_detector" 子物件，鍵名對應 thermal_detector.DetectorConfig 的欄位 (hot_ratio/
+    # abs_min/std_max/std_win/min_area/max_area_ratio/min_aspect/max_aspect/min_fill/merge_gap/
+    # invert)，沒有這個欄位時為空字典 (detector.py 全部套用 DetectorConfig 預設值)。目前
+    # DWell_Plot.py GUI 還沒有對應的輸入框，只能直接編輯 DWell.json——等實際部署的熱影像攝影機
+    # 需要現場調參時再視情況補 GUI。
+    thermal_detector_overrides: dict[str, float | bool]
 
     def polygon_px(self, frame_w: int, frame_h: int) -> np.ndarray:
         """依實際影格寬高，把正規化座標換算成像素座標，回傳 (N, 2) float32 陣列。"""
@@ -80,6 +94,14 @@ class ZoneLoader:
             obj = entry.get("object_size", {})
             modbus_address = entry.get("modbus_address")
             cumulative_seconds = entry.get("cumulative_seconds")
+            camera_type = entry.get("camera_type", DEFAULT_CAMERA_TYPE)
+            if camera_type not in CAMERA_TYPES:
+                print(
+                    f"警告: {camera_id} 的 camera_type ({camera_type!r}) 不是 {CAMERA_TYPES}，"
+                    f"當作 {DEFAULT_CAMERA_TYPE!r} 處理",
+                    flush=True,
+                )
+                camera_type = DEFAULT_CAMERA_TYPE
             zones[camera_id] = Zone(
                 camera_id=camera_id,
                 points_norm=[(float(p[0]), float(p[1])) for p in points],
@@ -100,6 +122,8 @@ class ZoneLoader:
                 occlusion_grace_seconds=float(
                     entry.get("occlusion_grace_seconds", DEFAULT_OCCLUSION_GRACE_SEC)
                 ),
+                camera_type=camera_type,
+                thermal_detector_overrides=dict(entry.get("thermal_detector", {}) or {}),
             )
 
         with self._lock:
