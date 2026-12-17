@@ -32,6 +32,11 @@ mosaic_preview.jpg
 # 本機開發用 venv (CUDA torch 等套件，體積大，各機器自行建立)
 vas/
 
+# 現場設定檔 (含攝影機 RTSP 帳號密碼，不進版控，只留在本機/離線安裝包)
+DWell.json
+IP_RTSP2.txt
+IP_RTSP_Thermal.txt
+
 # OS / 編輯器產生的雜項檔案
 .DS_Store
 Thumbs.db

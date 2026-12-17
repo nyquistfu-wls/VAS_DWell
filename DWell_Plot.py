@@ -46,10 +46,12 @@ CAMERA_TYPE_LABELS = {"color": "彩色", "thermal": "熱影像"}
 DEFAULT_CAMERA_TYPE = "color"
 DEFAULT_LINE_COLOR = (0, 255, 0)  # RGB，存檔與色彩選擇器都用 RGB
 DEFAULT_LINE_WIDTH = 2
-DEFAULT_DWELL_SECONDS = 5.0
+DEFAULT_DWELL_SECONDS = 3.0
 DEFAULT_OBJECT_SIZE = {"min_w": 20, "min_h": 20, "max_w": 300, "max_h": 300}
+DEFAULT_CUMULATIVE_SECONDS = 5.0
 DEFAULT_CUMULATIVE_WINDOW_SECONDS = 60.0
-DEFAULT_OCCLUSION_GRACE_SECONDS = 3.0
+DEFAULT_OCCLUSION_GRACE_SECONDS = 1.0
+DEFAULT_CLEAR_SECONDS = 10.0
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
@@ -328,11 +330,10 @@ class DWellApp:
             row=4, column=1, sticky="w", padx=(6, 0)
         )
 
-        # 累積停留規則 (選填，留空=停用，只用上面的連續停留秒數判斷)：在累積窗口秒數的滑動窗口內，
-        # 在警戒區內的時間總和達到累積停留秒數就算警報，不要求連續——人形短暫離開/被遮擋也還是算同一段
-        # 累積 (見 Module/dwell.py、MarkDown/VAS_DWell.md 第四節)。
+        # 停留判斷以攝影機為單位 (警戒區內有任一人形就算「有人」，見 Module/dwell.py)：連續停留秒數或
+        # 累積窗口內累積停留秒數任一達標即為一次警報；累積留空=停用。
         tk.Label(grid, text="累積停留秒數 (留空=停用):").grid(row=5, column=0, sticky="e", pady=3)
-        self.var_cumulative_seconds = tk.StringVar(value="")
+        self.var_cumulative_seconds = tk.StringVar(value=str(DEFAULT_CUMULATIVE_SECONDS))
         tk.Entry(grid, width=8, textvariable=self.var_cumulative_seconds).grid(
             row=5, column=1, sticky="w", padx=(6, 0)
         )
@@ -349,8 +350,14 @@ class DWellApp:
             row=7, column=1, sticky="w", padx=(6, 0)
         )
 
+        tk.Label(grid, text="警報解除淨空秒數:").grid(row=8, column=0, sticky="e", pady=3)
+        self.var_clear_seconds = tk.StringVar(value=str(DEFAULT_CLEAR_SECONDS))
+        tk.Entry(grid, width=8, textvariable=self.var_clear_seconds).grid(
+            row=8, column=1, sticky="w", padx=(6, 0)
+        )
+
         self.btn_drag_size = tk.Button(grid, text="用滑鼠拖曳設定大小範圍", command=self._on_toggle_size_drag)
-        self.btn_drag_size.grid(row=8, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        self.btn_drag_size.grid(row=9, column=0, columnspan=4, sticky="we", pady=(6, 0))
 
         btn_row = tk.Frame(parent)
         btn_row.pack(fill="x", padx=8, pady=(0, 8))
@@ -433,7 +440,7 @@ class DWellApp:
             self.var_max_h.set(str(obj.get("max_h", DEFAULT_OBJECT_SIZE["max_h"])))
             modbus_address = entry.get("modbus_address", DEFAULT_MODBUS_ADDRESS)
             self.var_modbus_address.set(str(modbus_address))
-            cumulative_seconds = entry.get("cumulative_seconds")
+            cumulative_seconds = entry.get("cumulative_seconds", DEFAULT_CUMULATIVE_SECONDS)
             self.var_cumulative_seconds.set("" if cumulative_seconds is None else str(cumulative_seconds))
             self.var_cumulative_window_seconds.set(
                 str(entry.get("cumulative_window_seconds", DEFAULT_CUMULATIVE_WINDOW_SECONDS))
@@ -441,6 +448,7 @@ class DWellApp:
             self.var_occlusion_grace_seconds.set(
                 str(entry.get("occlusion_grace_seconds", DEFAULT_OCCLUSION_GRACE_SECONDS))
             )
+            self.var_clear_seconds.set(str(entry.get("clear_seconds", DEFAULT_CLEAR_SECONDS)))
             # 反映這支攝影機實際存檔的類型 (不觸發 _on_camera_type_changed，純粹更新顯示用的選取狀態，
             # 不重新載入來源清單)，跟目前「攝影機類型」單選鈕選的清單可能不同也沒關係。
             self.var_camera_type.set(entry.get("camera_type", DEFAULT_CAMERA_TYPE))
@@ -454,9 +462,10 @@ class DWellApp:
             self.var_max_w.set(str(DEFAULT_OBJECT_SIZE["max_w"]))
             self.var_max_h.set(str(DEFAULT_OBJECT_SIZE["max_h"]))
             self.var_modbus_address.set(str(DEFAULT_MODBUS_ADDRESS))
-            self.var_cumulative_seconds.set("")
+            self.var_cumulative_seconds.set(str(DEFAULT_CUMULATIVE_SECONDS))
             self.var_cumulative_window_seconds.set(str(DEFAULT_CUMULATIVE_WINDOW_SECONDS))
             self.var_occlusion_grace_seconds.set(str(DEFAULT_OCCLUSION_GRACE_SECONDS))
+            self.var_clear_seconds.set(str(DEFAULT_CLEAR_SECONDS))
         self._update_color_swatch()
         self._refresh_listbox()
 
@@ -502,8 +511,14 @@ class DWellApp:
             cumulative_seconds = float(raw_cumulative) if raw_cumulative else None
             cumulative_window_seconds = float(self.var_cumulative_window_seconds.get())
             occlusion_grace_seconds = float(self.var_occlusion_grace_seconds.get())
+            clear_seconds = float(self.var_clear_seconds.get())
         except (ValueError, tk.TclError):
-            messagebox.showerror("輸入錯誤", "累積停留秒數/累積窗口秒數/遮擋容忍秒數請輸入數字，累積停留秒數可留空")
+            messagebox.showerror(
+                "輸入錯誤", "累積停留秒數/累積窗口秒數/遮擋容忍秒數/警報解除淨空秒數請輸入數字，累積停留秒數可留空"
+            )
+            return
+        if clear_seconds < 0:
+            messagebox.showerror("輸入錯誤", "警報解除淨空秒數不可為負數")
             return
         if cumulative_seconds is not None and cumulative_seconds <= 0:
             messagebox.showerror("輸入錯誤", "累積停留秒數必須大於 0，或留空停用")
@@ -524,7 +539,9 @@ class DWellApp:
             if not messagebox.askyesno("儲存前檢查", msg):
                 return
 
+        # 合併更新：保留 GUI 沒有輸入框的欄位 (例如熱影像的 thermal_detector 調參)，不整筆覆蓋。
         self.dwell_data[self.current_url] = {
+            **self.dwell_data.get(self.current_url, {}),
             "protocol": self.current_url.split("://", 1)[0] if "://" in self.current_url else "rtsp",
             "points": [[x / VIDEO_W, y / VIDEO_H] for x, y in self.points],
             "line_color": list(self.line_color),
@@ -535,6 +552,7 @@ class DWellApp:
             "cumulative_seconds": cumulative_seconds,
             "cumulative_window_seconds": cumulative_window_seconds,
             "occlusion_grace_seconds": occlusion_grace_seconds,
+            "clear_seconds": clear_seconds,
             "camera_type": self.var_camera_type.get(),
         }
         try:

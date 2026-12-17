@@ -138,7 +138,7 @@ def main() -> None:
     p.add_argument("--visible", type=Path, help="同時段可見光錄影 (選填，並排輸出供人工比對)")
     p.add_argument("--zone", nargs="+", metavar="x,y", help="警戒多邊形正規化座標，不指定=整個畫面")
     p.add_argument("--dwell-seconds", type=float, default=3.0, help="連續停留觸發門檻秒數 (預設 3)")
-    p.add_argument("--cumulative-seconds", type=float, default=None, help="累積停留門檻 (預設停用)")
+    p.add_argument("--cumulative-seconds", type=float, default=5.0, help="累積停留門檻 (預設 5)")
     p.add_argument("--set", action="append", metavar="key=value",
                    help="覆寫 thermal_detector.DetectorConfig 參數，可重複，例如 --set hot_ratio=0.65")
     p.add_argument("--source-fps", type=float, default=30.0, help="錄影實際幀率 (預設 30)")

@@ -14,7 +14,13 @@ from pathlib import Path
 
 import numpy as np
 
-from dwell import DEFAULT_CUMULATIVE_WINDOW_SEC, DEFAULT_OCCLUSION_GRACE_SEC
+from dwell import (
+    DEFAULT_CLEAR_SEC,
+    DEFAULT_CUMULATIVE_SEC,
+    DEFAULT_CUMULATIVE_WINDOW_SEC,
+    DEFAULT_DWELL_SEC,
+    DEFAULT_OCCLUSION_GRACE_SEC,
+)
 
 DWELL_JSON = "DWell.json"
 CAMERA_TYPES = ("color", "thermal")
@@ -41,12 +47,13 @@ class Zone:
     dwell_seconds: float  # 連續停留門檻秒數
     object_size: ObjectSize
     modbus_address: int | None  # DWell.json 選填欄位，對應 modbus_server.py 的 coil address；未設定則 None
-    # 累積停留門檻：選填，DWell.json 沒有這個欄位時為 None (停用，只看連續停留)。
-    # 用途是容忍人形被短暫遮擋/走出走入警戒區邊界，只要在 cumulative_window_seconds 的滑動窗口內
-    # 累積「在區內」時間達到這個秒數，一樣視為警報 (見 Module/dwell.py 開頭的設計說明)。
+    # 累積停留門檻：DWell.json 沒有這個欄位時用預設值 (5 秒)，明確寫 null 才停用。在
+    # cumulative_window_seconds 的滑動窗口內累積「畫面警戒區有人」時間達到這個秒數就算警報
+    # (見 Module/dwell.py 開頭的設計說明)。
     cumulative_seconds: float | None
     cumulative_window_seconds: float
-    occlusion_grace_seconds: float  # 人形/追蹤短暫消失幾秒內不視為「已離開」，容忍遮擋或斷線漏偵測
+    occlusion_grace_seconds: float  # 人形短暫偵測不到幾秒內仍視為「人還在」，容忍遮擋或漏偵測
+    clear_seconds: float  # 警報觸發後畫面連續沒人幾秒才算事件結束，之後再有人才是新警報
     # "color"（彩色可見光，預設）或 "thermal"（熱影像）；detector.py 依這個欄位完全分流偵測管線——
     # 彩色走 YOLOv8n + BYTETracker，熱影像走 thermal_detector.ThermalPersonDetector +
     # thermal_tracker.SimpleTracker（不送 YOLO，COCO 可見光訓練模型對熱影像不可靠，見
@@ -93,7 +100,7 @@ class ZoneLoader:
                 continue  # 少於 3 點無法構成封閉區域，忽略
             obj = entry.get("object_size", {})
             modbus_address = entry.get("modbus_address")
-            cumulative_seconds = entry.get("cumulative_seconds")
+            cumulative_seconds = entry.get("cumulative_seconds", DEFAULT_CUMULATIVE_SEC)
             camera_type = entry.get("camera_type", DEFAULT_CAMERA_TYPE)
             if camera_type not in CAMERA_TYPES:
                 print(
@@ -107,7 +114,7 @@ class ZoneLoader:
                 points_norm=[(float(p[0]), float(p[1])) for p in points],
                 line_color=tuple(entry.get("line_color", [0, 255, 0])),
                 line_width=int(entry.get("line_width", 2)),
-                dwell_seconds=float(entry.get("dwell_seconds", 10.0)),
+                dwell_seconds=float(entry.get("dwell_seconds", DEFAULT_DWELL_SEC)),
                 object_size=ObjectSize(
                     min_w=int(obj.get("min_w", 0)),
                     min_h=int(obj.get("min_h", 0)),
@@ -122,6 +129,7 @@ class ZoneLoader:
                 occlusion_grace_seconds=float(
                     entry.get("occlusion_grace_seconds", DEFAULT_OCCLUSION_GRACE_SEC)
                 ),
+                clear_seconds=float(entry.get("clear_seconds", DEFAULT_CLEAR_SEC)),
                 camera_type=camera_type,
                 thermal_detector_overrides=dict(entry.get("thermal_detector", {}) or {}),
             )

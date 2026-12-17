@@ -129,16 +129,18 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   那種可以餵給 ByteTrack 兩段式關聯的穩定信心值分布。只保留追蹤本身，警戒區判斷／停留計時／警報輸出
   都交給既有的 `zone_loader.py`/`dwell.py`/`alarm.py`（沒有搬 skill 原本 `thermal_alarm.py` 裡功能
   重複的 `Zone`/`AlarmManager`/`draw`）。`track_id` 從 1 起算，每支攝影機各自一個實例，數字範圍可能
-  跟 `BYTETracker` 的 id 重疊，但 `DwellTracker` 以 `(camera_id, track_id)` 為鍵，不會互相干擾
-- `dwell.py`：純邏輯的停留計時判斷模組（`DwellTracker`），有 `Module/test_dwell.py` 完整 pytest 覆蓋
-  （12 項全過）。兩種互相獨立的觸發條件：**連續**停留達 `dwell_seconds` 秒，或**累積**（選填，
-  `cumulative_seconds` 未設定則停用）在 `cumulative_window_seconds` 滑動窗口內累積在區內時間達
-  `cumulative_seconds` 秒——不要求連續，容忍中途離開又回來。另外 track 這一輪完全沒被回報（人形
-  遮擋/追蹤中斷/攝影機漏幀）時，只要距上次出現 ≤ `occlusion_grace_seconds`（預設 3 秒）就不清空
-  狀態，重新出現時從原本時間點繼續算，避免遮擋/斷線幾百毫秒就讓本該觸發的停留測不到
+  跟 `BYTETracker` 的 id 重疊，但停留判斷以攝影機為單位、不看 track_id，不會互相干擾
+- `dwell.py`：純邏輯的停留計時判斷模組（`DwellTracker`，**每支攝影機一個實例、以攝影機為單位**，
+  2026-12-17 起），有 `Module/test_dwell.py` 完整 pytest 覆蓋（13 項）。每一輪只看「警戒多邊形內
+  有沒有任何人形」，不分 track_id（熱影像同一人常被拆成多個 track，以 track 計時會重複警報）。
+  **連續**有人達 `dwell_seconds`（預設 3 秒）或 `cumulative_window_seconds`（預設 60 秒）窗口內
+  **累積**有人達 `cumulative_seconds`（預設 5 秒，JSON 明確寫 `null` 才停用）任一成立，就算
+  **同一個警報事件、只報一次**；事件持續到畫面連續 `clear_seconds`（預設 10 秒）沒人才結束並清空
+  累積，之後再有人才是新警報。偵測短暫漏掉 ≤ `occlusion_grace_seconds`（預設 1 秒）視為人還在
 - `zone_loader.py`：讀 `DWell.json`，把正規化比例座標的多邊形點位換算回各攝影機實際解析度；
-  `cumulative_seconds`/`cumulative_window_seconds`/`occlusion_grace_seconds` 都是選填欄位，沒設定
-  時分別預設 `None`（累積規則停用）/`60.0`/`3.0`，現有 `DWell.json` 不用改就能相容；`camera_type`
+  `dwell_seconds`/`cumulative_seconds`/`cumulative_window_seconds`/`occlusion_grace_seconds`/
+  `clear_seconds` 都是選填欄位，沒設定時分別預設 `3`/`5`/`60`/`1`/`10`（`cumulative_seconds` 明確
+  寫 `null` 才停用累積規則）；`camera_type`
   （`"color"` 彩色/`"thermal"` 熱影像）也是選填欄位，沒設定或值不合法都 fallback 成 `"color"`
   （不合法時額外印警告），`detector.py` 依這個欄位完全分流偵測管線（彩色 YOLO、熱影像
   `ThermalPersonDetector`，見上方模組說明）；`thermal_detector_overrides`（對應 DWell.json 該路
@@ -333,6 +335,19 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   embeddable Python 會把使用者層級 `%APPDATA%\Python\Python312\site-packages` 排在自己的
   site-packages 前面，目標機器殘缺的 pip 被優先載入；`Build_Offline_VAS_DWell.py` 的 `_run.bat`/
   安裝 .bat 範本改設 `PYTHONNOUSERSITE=1` 並清空 `PYTHONPATH`/`PYTHONHOME`
+
+- 2026-12-17（需求重新規劃：2 彩色 + 2 熱像、以攝影機為單位警報）：北門2 兩台 Hanwha 雙光譜攝影機
+  （.51=C01、.54=C04，共用 IP，`rtsp://admin:...$@10.110.216.5x:554/<ch>/profile2/media.smp`，
+  `<ch>` 0=熱像、1=可見光）各取兩個通道，`DWell.json` 前 4 支依序為 .51 可見光、.54 可見光、
+  .51 熱像、.54 熱像（Modbus 1~4），配合既有預設 `--max-cameras 4` 的 2x2 監看牆＝上排可見光、
+  下排熱像、左右欄各一台；警戒多邊形先放整個畫面，待現場用 `DWell_Plot.py` 重劃。原本的測試用
+  Hikvision .231/.232/.235/.236 移到後面保留設定（Modbus 改 5~8，預設不啟動）。警報規則改為「該攝影機警戒區內出現人形連續 3 秒或 60 秒內
+  累計 5 秒，皆算同一警報」，`dwell.py` 從 per-track 改寫成 per-camera（見上方模組說明），新增
+  `clear_seconds` 欄位；`detector.py` 彩色/熱像兩條路徑共用 `_update_dwell()`；`DWell_Plot.py`
+  預設值同步改成 3/5/60/1、新增「警報解除淨空秒數」輸入框，存檔改成合併更新（原本整筆覆蓋會洗掉
+  GUI 沒有的 `thermal_detector` 調參）。北門2 錄影驗證：C01 警報 6→1 次、C04 5→1 次（人陸續進出
+  中間沒淨空 10 秒，都算同一事件）；pytest 24 項全過。熱像攝影機從開發機連不到（在北門2 現場網段），
+  RTSP 實際連線待現場確認
 
 ## 離線安裝打包（在本專案目錄之外，上一層）
 

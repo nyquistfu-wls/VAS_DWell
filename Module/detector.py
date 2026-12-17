@@ -150,14 +150,17 @@ class BatchInferenceLoop:
             zone.cumulative_seconds,
             zone.cumulative_window_seconds,
             zone.occlusion_grace_seconds,
+            zone.clear_seconds,
         )
 
     def _make_dwell_tracker(self, zone) -> DwellTracker:
         return DwellTracker(
+            zone.camera_id,
             dwell_threshold_sec=zone.dwell_seconds,
             cumulative_threshold_sec=zone.cumulative_seconds,
             cumulative_window_sec=zone.cumulative_window_seconds,
             occlusion_grace_sec=zone.occlusion_grace_seconds,
+            clear_sec=zone.clear_seconds,
         )
 
     def _setup_tracking(self, cid: str, zone) -> None:
@@ -267,7 +270,6 @@ class BatchInferenceLoop:
 
     def _process_one(self, camera_id: str, timestamp: float, result) -> list[DwellEvent]:
         byte_tracker = self._byte_trackers[camera_id]
-        dwell_tracker = self._dwell_trackers[camera_id]
         zone = self.zone_loader.get(camera_id)
         if zone is None:
             return []
@@ -275,55 +277,47 @@ class BatchInferenceLoop:
         det = result.boxes.cpu().numpy()
         tracks = byte_tracker.update(det, result.orig_img)
 
-        events: list[DwellEvent] = []
-        if len(tracks) == 0:
-            dwell_tracker.cleanup_missing(camera_id, set(), timestamp)
-            with self._tracks_lock:
-                self._latest_tracks[camera_id] = []
-            return events
-
         frame_h, frame_w = result.orig_shape
         polygon = zone.polygon_px(frame_w, frame_h).reshape(-1, 1, 2)
 
-        current_ids: set[int] = set()
-        snapshots: list[TrackSnapshot] = []
+        items: list[tuple[int, tuple[float, float, float, float], bool]] = []
         for row in tracks:
             x1, y1, x2, y2, track_id, _score, _cls = row[:7]
-            track_id = int(track_id)
-            w, h = x2 - x1, y2 - y1
-            if not zone.object_size.matches(w, h):
-                continue  # 尺寸不合的偵測視為雜訊，不納入 dwell 判斷、也不佔用 track_id 狀態
-
-            current_ids.add(track_id)
+            if not zone.object_size.matches(x2 - x1, y2 - y1):
+                continue  # 尺寸不合的偵測視為雜訊，不納入停留判斷
             # 判斷點用 bounding box 重心 (幾何中心)，而非腳底點：重心一出現在警戒區內就算數，立即開始計時
             # (與開發前原始規格不同，原規格 MarkDown/archive/ 底下兩份文件用的是腳底中心點)
             center_point = ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
             inside = cv2.pointPolygonTest(polygon, center_point, False) >= 0
+            items.append((int(track_id), (float(x1), float(y1), float(x2), float(y2)), inside))
+        return self._update_dwell(camera_id, timestamp, items)
 
-            event = dwell_tracker.update(camera_id, track_id, inside, timestamp)
-            if event:
-                events.append(event)
+    def _update_dwell(
+        self, camera_id: str, timestamp: float, items: list[tuple[int, tuple[float, float, float, float], bool]]
+    ) -> list[DwellEvent]:
+        """以攝影機為單位更新停留計時：警戒區內有任一人形就算「畫面有人」(見 Module/dwell.py)。"""
+        dwell_tracker = self._dwell_trackers[camera_id]
+        inside_ids = [tid for tid, _bbox, inside in items if inside]
+        event = dwell_tracker.update(bool(inside_ids), timestamp, inside_ids[0] if inside_ids else None)
 
-            dwell_time = dwell_tracker.get_dwell_time(camera_id, track_id, timestamp)
-            snapshots.append(
-                TrackSnapshot(
-                    track_id=track_id,
-                    bbox=(float(x1), float(y1), float(x2), float(y2)),
-                    inside=inside,
-                    dwell_time=dwell_time,
-                    alarmed=dwell_tracker.is_alarmed(camera_id, track_id),
-                )
+        dwell_time = dwell_tracker.continuous_time(timestamp)
+        snapshots = [
+            TrackSnapshot(
+                track_id=tid,
+                bbox=bbox,
+                inside=inside,
+                dwell_time=dwell_time if inside else 0.0,
+                alarmed=inside and dwell_tracker.alarmed,
             )
-
-        dwell_tracker.cleanup_missing(camera_id, current_ids, timestamp)
+            for tid, bbox, inside in items
+        ]
         with self._tracks_lock:
             self._latest_tracks[camera_id] = snapshots
-        return events
+        return [event] if event else []
 
     def _process_one_thermal(self, camera_id: str, timestamp: float, frame: np.ndarray) -> list[DwellEvent]:
         detector = self._thermal_detectors[camera_id]
         tracker = self._thermal_trackers[camera_id]
-        dwell_tracker = self._dwell_trackers[camera_id]
         zone = self.zone_loader.get(camera_id)
         if zone is None:
             return []
@@ -332,57 +326,24 @@ class BatchInferenceLoop:
         proc = cv2.resize(frame, (THERMAL_PROC_W, THERMAL_PROC_H), interpolation=cv2.INTER_AREA)
         tracks = tracker.update(detector.detect(proc), now=timestamp)
 
-        events: list[DwellEvent] = []
-        if len(tracks) == 0:
-            dwell_tracker.cleanup_missing(camera_id, set(), timestamp)
-            with self._tracks_lock:
-                self._latest_tracks[camera_id] = []
-            return events
-
         # 警戒多邊形跟腳點都在 640x480 的偵測處理解析度下比較 (thermal_detector.DetectorConfig
         # 的參數就是以此校正)；TrackSnapshot.bbox 另外換算回原始影格解析度，保持跟彩色路徑一樣的
         # 座標系 (mosaic_server/alarm.py 疊圖用的都是 camera_reader 讀到的原始影格)。
         polygon = zone.polygon_px(THERMAL_PROC_W, THERMAL_PROC_H).reshape(-1, 1, 2)
         scale_x, scale_y = frame_w / THERMAL_PROC_W, frame_h / THERMAL_PROC_H
 
-        current_ids: set[int] = set()
-        snapshots: list[TrackSnapshot] = []
+        items: list[tuple[int, tuple[float, float, float, float], bool]] = []
         for t in tracks:
             d = t.det
-            w, h = (d.x2 - d.x1) * scale_x, (d.y2 - d.y1) * scale_y
-            if not zone.object_size.matches(w, h):
-                continue  # 尺寸不合的偵測視為雜訊，不納入 dwell 判斷、也不佔用 track_id 狀態
-
-            current_ids.add(t.tid)
+            if not zone.object_size.matches((d.x2 - d.x1) * scale_x, (d.y2 - d.y1) * scale_y):
+                continue  # 尺寸不合的偵測視為雜訊，不納入停留判斷
             # 判斷點用腳點 (框底中心)，不是彩色路徑用的重心：熱影像下半身溫度較低時框常常只到
             # 上半身，用重心會把人形位置估得比實際腳點高，跟 thermal-person-detection skill /
             # MarkDown/熱影像攝影機人形偵測與警戒區入侵警報.md 第 4.2 節的設計一致。
             foot = (float(d.foot[0]), float(d.foot[1]))
             inside = cv2.pointPolygonTest(polygon, foot, False) >= 0
-
-            event = dwell_tracker.update(camera_id, t.tid, inside, timestamp)
-            if event:
-                events.append(event)
-
-            dwell_time = dwell_tracker.get_dwell_time(camera_id, t.tid, timestamp)
-            snapshots.append(
-                TrackSnapshot(
-                    track_id=t.tid,
-                    bbox=(d.x1 * scale_x, d.y1 * scale_y, d.x2 * scale_x, d.y2 * scale_y),
-                    inside=inside,
-                    dwell_time=dwell_time,
-                    alarmed=dwell_tracker.is_alarmed(camera_id, t.tid),
-                )
-            )
-
-        dwell_tracker.cleanup_missing(camera_id, current_ids, timestamp)
-        with self._tracks_lock:
-            self._latest_tracks[camera_id] = snapshots
-        return events
-
-    def get_dwell_snapshot(self, camera_id: str, track_id: int, now: float) -> float:
-        tracker = self._dwell_trackers.get(camera_id)
-        return 0.0 if tracker is None else tracker.get_dwell_time(camera_id, track_id, now)
+            items.append((t.tid, (d.x1 * scale_x, d.y1 * scale_y, d.x2 * scale_x, d.y2 * scale_y), inside))
+        return self._update_dwell(camera_id, timestamp, items)
 
     def get_latest_tracks(self, camera_id: str) -> list[TrackSnapshot]:
         """給 mosaic_server 用：這支攝影機最近一輪偵測到的所有 track（含框位置、是否在區內、停留秒數）。"""
