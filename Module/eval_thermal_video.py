@@ -97,6 +97,41 @@ def draw(frame, zone, tracks, ts_text, alarm_flash) -> np.ndarray:
     return vis
 
 
+def write_person_snaps(person_best: dict[int, tuple], snap_dir: Path) -> None:
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    thumbs = []
+    for tid, (_, ts, fi, bbox, inside, frame, first_ts) in sorted(person_best.items(), key=lambda kv: kv[1][6]):
+        h, w = frame.shape[:2]
+        lw = max(2, w // 320)
+        x1, y1, x2, y2 = map(int, bbox)
+        vis = frame.copy()
+        color = (0, 165, 255) if inside else (255, 128, 0)
+        cv2.rectangle(vis, (x1, y1), (x2, y2), color, lw)
+        mm, ss = divmod(ts, 60)
+        label = f"#{tid}  {int(mm):02d}:{ss:05.2f}"
+        cv2.putText(vis, label, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, w / 1000, color, lw)
+        name = f"person_{int(mm):02d}m{ss:05.2f}s_id{tid}.jpg"
+        cv2.imencode(".jpg", vis)[1].tofile(str(snap_dir / name))
+
+        pad_x, pad_y = (x2 - x1) // 2, (y2 - y1) // 4
+        crop = vis[max(0, y1 - pad_y):min(h, y2 + pad_y), max(0, x1 - pad_x):min(w, x2 + pad_x)]
+        tile = np.zeros((240, 320, 3), np.uint8)
+        tile[:180, :240] = cv2.resize(vis, (240, 180), interpolation=cv2.INTER_AREA)
+        ch, cw = crop.shape[:2]
+        s = min(80 / max(cw, 1), 180 / max(ch, 1))
+        cr = cv2.resize(crop, (max(1, int(cw * s)), max(1, int(ch * s))))
+        tile[:cr.shape[0], 240:240 + cr.shape[1]] = cr
+        cv2.putText(tile, label, (5, 215), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+        thumbs.append(tile)
+    if thumbs:
+        cols = 4
+        while len(thumbs) % cols:
+            thumbs.append(np.zeros_like(thumbs[0]))
+        sheet = np.vstack([np.hstack(thumbs[i:i + cols]) for i in range(0, len(thumbs), cols)])
+        cv2.imencode(".jpg", sheet)[1].tofile(str(snap_dir / "_總覽.jpg"))
+    print(f"人形擷圖: {len(person_best)} 張 -> {snap_dir}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("video", type=Path, help="熱影像錄影檔")
@@ -112,6 +147,8 @@ def main() -> None:
     p.add_argument("--start", type=float, default=0.0, help="從第幾秒開始")
     p.add_argument("--duration", type=float, default=None, help="只處理幾秒 (預設到結尾)")
     p.add_argument("--out-dir", type=Path, default=None, help="輸出目錄 (預設跟錄影檔同目錄)")
+    p.add_argument("--person-snaps", action="store_true",
+                   help="每個確認過的人形目標各存一張擷圖 (取框最大的那一幀，原始解析度) + 總覽拼圖")
     args = p.parse_args()
 
     out_dir = args.out_dir or args.video.parent
@@ -152,6 +189,7 @@ def main() -> None:
     if vcap:
         vcap.set(cv2.CAP_PROP_POS_FRAMES, vpos)
     fi, n_events, n_det_frames, n_proc, flash_until = first, 0, 0, 0, -1.0
+    person_best: dict[int, tuple] = {}
     t0 = time.time()
     while fi < last:
         ok, frame = cap.read()
@@ -165,6 +203,14 @@ def main() -> None:
         tracks = pipeline.get_latest_tracks(CAM_ID)
         n_proc += 1
         n_det_frames += bool(tracks)
+        if args.person_snaps:
+            for t in tracks:
+                x1, y1, x2, y2 = t.bbox
+                area = (x2 - x1) * (y2 - y1)
+                best = person_best.get(t.track_id)
+                if best is None or area > best[0]:
+                    person_best[t.track_id] = (area, ts, fi, t.bbox, t.inside, frame.copy(),
+                                               best[6] if best else ts)
         if events:
             flash_until = ts + 2.0
         mm, ss = divmod(ts, 60)
@@ -191,6 +237,8 @@ def main() -> None:
 
     writer.release()
     csv_f.close()
+    if args.person_snaps:
+        write_person_snaps(person_best, out_dir / f"{args.video.stem}_persons")
     print("=" * 60)
     print(f"處理幀數: {n_proc} (每 {step} 幀取 1，約 {args.target_fps} FPS)")
     print(f"有追蹤目標的幀數: {n_det_frames} ({100 * n_det_frames / max(1, n_proc):.1f}%)")
