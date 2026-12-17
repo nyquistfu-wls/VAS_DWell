@@ -26,6 +26,14 @@ class Track:
     hits: int = 1
     miss: int = 0
     first_ts: float = field(default_factory=time.time)
+    origin: tuple[float, float] = (0.0, 0.0)
+    moved: bool = False
+
+    def __post_init__(self) -> None:
+        self.origin = self._anchor()
+
+    def _anchor(self) -> tuple[float, float]:
+        return (self.det.x1 + self.det.x2) / 2, float(self.det.y2)
 
 
 def _iou(a: tuple[int, ...], b: tuple[int, ...]) -> float:
@@ -37,10 +45,32 @@ def _iou(a: tuple[int, ...], b: tuple[int, ...]) -> float:
 
 
 class SimpleTracker:
-    def __init__(self, iou_thr: float = 0.2, max_miss: int = 8, confirm_frames: int = 3) -> None:
+    # 移動確認 (move_x_px/move_y_px，640x480 基準，0=停用)：白天被曬熱的樹幹同樣「高亮+平滑+直立」，
+    # 北門2 錄影實測樹幹框中心水平位置標準差 <1px、腳點只抖動 <25px，真人則水平位移幾十 px 以上。
+    # track 要曾經離開出生位置 (水平或腳點垂直任一超過門檻) 才算確認人形；確認後即使站著不動仍持續
+    # 追蹤，停留計時不受影響。
+    def __init__(
+        self,
+        iou_thr: float = 0.2,
+        max_miss: int = 8,
+        confirm_frames: int = 3,
+        move_x_px: float = 8.0,
+        move_y_px: float = 40.0,
+    ) -> None:
         self.iou_thr, self.max_miss, self.confirm = iou_thr, max_miss, confirm_frames
+        self.move_x_px, self.move_y_px = move_x_px, move_y_px
         self.tracks: dict[int, Track] = {}
         self._next = 1
+
+    def _check_moved(self, t: Track) -> None:
+        if t.moved:
+            return
+        if self.move_x_px <= 0 and self.move_y_px <= 0:
+            t.moved = True
+            return
+        cx, fy = t._anchor()
+        dx, dy = abs(cx - t.origin[0]), abs(fy - t.origin[1])
+        t.moved = (self.move_x_px > 0 and dx >= self.move_x_px) or (self.move_y_px > 0 and dy >= self.move_y_px)
 
     def update(self, dets: list[Detection], now: float | None = None) -> list[Track]:
         now = now if now is not None else time.time()
@@ -54,11 +84,14 @@ class SimpleTracker:
             if best >= self.iou_thr:
                 t.det, t.hits, t.miss = dets[bi], t.hits + 1, 0
                 unmatched.remove(bi)
+                self._check_moved(t)
             else:
                 t.miss += 1
                 if t.miss > self.max_miss:
                     del self.tracks[t.tid]
         for i in unmatched:
-            self.tracks[self._next] = Track(self._next, dets[i], first_ts=now)
+            t = Track(self._next, dets[i], first_ts=now)
+            self._check_moved(t)
+            self.tracks[self._next] = t
             self._next += 1
-        return [t for t in self.tracks.values() if t.hits >= self.confirm and t.miss == 0]
+        return [t for t in self.tracks.values() if t.hits >= self.confirm and t.moved and t.miss == 0]

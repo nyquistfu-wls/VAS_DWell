@@ -31,16 +31,19 @@ import numpy as np
 
 @dataclass
 class DetectorConfig:
-    hot_ratio: float = 0.55        # 亮度門檻比例（越大越嚴格）
+    # hot_ratio/std_max/merge_gap 依北門2 2026-12-17 白天錄影 (C01/C04) 調整：原 skill 預設
+    # (0.55/10/20) 對近距離穿外套的人只框到腿或拆成頭+腿兩塊；放寬後增加的樹幹候選框由
+    # thermal_tracker.SimpleTracker 的移動確認排除。
+    hot_ratio: float = 0.45        # 亮度門檻比例（越大越嚴格）
     abs_min: int = 170             # 門檻下限（避免整體偏暗時門檻過低）
-    std_max: float = 10.0          # 局部標準差上限（平滑度）
+    std_max: float = 18.0          # 局部標準差上限（平滑度）
     std_win: int = 9               # 局部標準差視窗
     min_area: int = 500            # 最小面積（以 640x480 為基準，自動依解析度縮放）
     max_area_ratio: float = 0.25   # 最大面積佔畫面比例
     min_aspect: float = 1.0        # 高/寬 下限（半身入鏡約 1.2~1.5）
     max_aspect: float = 5.0        # 高/寬 上限
     min_fill: float = 0.35         # 元件像素 / 外框面積
-    merge_gap: int = 20            # 垂直碎塊合併的最大間隙（px，640x480 基準）
+    merge_gap: int = 60            # 垂直碎塊合併的最大間隙（px，640x480 基準）
     invert: bool = False           # 黑熱 Black-Hot 調色盤時設 True
 
 

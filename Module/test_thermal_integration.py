@@ -60,12 +60,15 @@ def test_thermal_channel_triggers_dwell_event(tmp_path):
     assert CAM_ID in pipeline._thermal_trackers
     assert CAM_ID not in pipeline._byte_trackers
 
-    frame = _person(_bg(), 300, 250)  # 640x480，跟原生影格解析度一致 (不經縮放也成立)
+    # 640x480，跟原生影格解析度一致 (不經縮放也成立)。前 3 幀走進來 (通過 SimpleTracker 的移動確認)，
+    # 之後站著不動。
+    xs = [288, 294, 300] + [300] * 7
 
     all_events = []
     # confirm_frames 預設 3：前幾幀只是累積命中次數，確認追蹤身分後才開始算 dwell 時間；
     # dwell_seconds=0.5，之後再多跑幾幀讓停留時間跨過門檻。
-    for i in range(10):
+    for i, x in enumerate(xs):
+        frame = _person(_bg(), x, 250)
         all_events.extend(pipeline._process_one_thermal(CAM_ID, timestamp=float(i) * 0.2, frame=frame))
 
     assert len(all_events) == 1

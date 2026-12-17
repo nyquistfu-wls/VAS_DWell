@@ -318,6 +318,22 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   已知的雜訊來源誤報」。受限於這是瀏覽器截圖、非即時 RTSP 串流、非正式驗證，仍待實體攝影機 RTSP
   URL 到位後做連續運轉/夜間/雨天等情境測試（見下方「待辦」）
 
+- 2026-12-17（北門2 熱像錄影驗證 + 移動確認）：用北門2 C01/C04 白天錄影（`北門2 熱影像\*.avi`，
+  1280x960 的「(2)」檔是熱像、3840x2160 是可見光；VMS 匯出的 AVI metadata 寫 150fps 但實際 30fps、
+  seek 不準，只能順序讀取）測試。原預設參數下 C01 觸發 33 次，其中 2 分鐘後約 20 次是同一根
+  被曬熱的樹幹（同樣高亮+平滑+直立）反覆誤報，近距離穿外套的人又只框到腿或拆成頭+腿。修正：
+  `thermal_tracker.SimpleTracker` 新增**移動確認**（`move_x_px=8`/`move_y_px=40`，640x480 基準，
+  track 要曾離開出生位置才算確認，確認後站著不動照常計時；實測樹幹框中心水平標準差 <1px，真人
+  幾十 px 以上）；`thermal_detector.DetectorConfig` 預設改為 `hot_ratio=0.45`/`std_max=18`/
+  `merge_gap=60`。用可見光 YOLO 時間軸比對：C01 4 段 ≥3 秒有人時段全命中、無人時段 0 誤報，
+  警報 33→6 次；C04 5 次全對應有人（可見光視角較寬，部分人在熱像視角外，不算漏偵測）。新增
+  `Module/eval_thermal_video.py`（錄影檔走實際 `_process_one_thermal` 管線，輸出熱像+可見光並排
+  疊圖影片/警報 CSV/快照，`--set key=value` 覆寫偵測參數）；pytest 23 項全過。結果放在
+  `北門2 熱影像\分析結果\`。同時修好離線安裝包在目標機器出現 `No module named pip.__main__`：
+  embeddable Python 會把使用者層級 `%APPDATA%\Python\Python312\site-packages` 排在自己的
+  site-packages 前面，目標機器殘缺的 pip 被優先載入；`Build_Offline_VAS_DWell.py` 的 `_run.bat`/
+  安裝 .bat 範本改設 `PYTHONNOUSERSITE=1` 並清空 `PYTHONPATH`/`PYTHONHOME`
+
 ## 離線安裝打包（在本專案目錄之外，上一層）
 
 2026-12-09 起恢復可攜式打包，但刻意放在本專案 `VAS_DWell/` 子目錄**之外**（跟 `..\Luxriot` 同層的

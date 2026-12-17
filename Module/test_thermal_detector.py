@@ -60,18 +60,34 @@ def test_black_hot_invert():
 
 def test_tracker_confirms_after_n_hits_then_tracks_continuously():
     trk = SimpleTracker(confirm_frames=3)
-    img = _person(_bg(6), 300, 250)
-    for i in range(2):
-        assert trk.update(ThermalPersonDetector().detect(img), now=float(i)) == []  # 還沒確認
-    confirmed = trk.update(ThermalPersonDetector().detect(img), now=2.0)
+    det = ThermalPersonDetector()
+    for i, x in enumerate((288, 294)):  # 走進畫面
+        assert trk.update(det.detect(_person(_bg(6), x, 250)), now=float(i)) == []  # 還沒確認
+    confirmed = trk.update(det.detect(_person(_bg(6), 300, 250)), now=2.0)
     assert len(confirmed) == 1
     tid = confirmed[0].tid
-    confirmed = trk.update(ThermalPersonDetector().detect(img), now=3.0)
-    assert len(confirmed) == 1 and confirmed[0].tid == tid  # 同一個目標身分不變
+    for i in range(3, 8):  # 確認後站著不動，仍持續追蹤
+        confirmed = trk.update(det.detect(_person(_bg(6), 300, 250)), now=float(i))
+        assert len(confirmed) == 1 and confirmed[0].tid == tid  # 同一個目標身分不變
+
+
+def test_tracker_ignores_static_hot_object():
+    # 白天被曬熱的樹幹：高亮+平滑+直立但從不移動，不應被確認成人形
+    trk = SimpleTracker(confirm_frames=3)
+    img = _person(_bg(8), 300, 250)
+    for i in range(30):
+        assert trk.update(ThermalPersonDetector().detect(img), now=float(i)) == []
+
+
+def test_tracker_motion_gate_can_be_disabled():
+    trk = SimpleTracker(confirm_frames=3, move_x_px=0, move_y_px=0)
+    img = _person(_bg(9), 300, 250)
+    results = [trk.update(ThermalPersonDetector().detect(img), now=float(i)) for i in range(3)]
+    assert results[-1] and len(results[-1]) == 1
 
 
 def test_tracker_drops_track_after_max_miss():
-    trk = SimpleTracker(confirm_frames=1, max_miss=2)
+    trk = SimpleTracker(confirm_frames=1, max_miss=2, move_x_px=0, move_y_px=0)
     det = ThermalPersonDetector().detect(_person(_bg(7), 300, 250))
     assert len(trk.update(det, now=0.0)) == 1
     for i in range(1, 5):
