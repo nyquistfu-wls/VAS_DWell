@@ -349,6 +349,18 @@ python VAS_DWell.py --no-health-log             # 不記錄系統健康度 log
   中間沒淨空 10 秒，都算同一事件）；pytest 24 項全過。熱像攝影機從開發機連不到（在北門2 現場網段），
   RTSP 實際連線待現場確認
 
+## 雙光譜示範程式（支線，跟主程式隔離）
+
+- `Demo_DualSpectrum.py`：用北門2 錄影檔模擬兩台 Hanwha 雙光譜攝影機，每台攝影機把熱像（左）
+  +可見光（右）合成一格 1280x480，各自跑熱像偵測/YOLO+停留警報疊圖，經 ffmpeg (H.264) 推到
+  MediaMTX，輸出 `rtsp://<本機IP>:8554/C01`、`/C04` 給 Luxriot EVO S 當通用 RTSP 影像來源。
+- 隔離原則：只呼叫 `Module/` 不修改它（用到 `BatchInferenceLoop._process_one`/
+  `_process_one_thermal`，改這兩個介面時要一併顧到示範程式）；設定檔 `Demo_DualSpectrum.json`
+  （不是 `DWell.json`）、RTSP 埠 8554（不碰 5000/502）、輸出 `Demo_Output/`（gitignore）。
+- 外部程式：MediaMTX 放 `tools/mediamtx/mediamtx.exe`（v1.22.1，gitignore，需自行下載）、
+  精簡設定 `Demo_DualSpectrum_mediamtx.yml`（只開 RTSP）；ffmpeg 找 PATH 或 `tools/ffmpeg/`。
+  別台電腦要拉流需開防火牆 TCP 8554（UDP 8000/8001）。離線安裝包目前不含示範程式。
+
 ## 離線安裝打包（在本專案目錄之外，上一層）
 
 2026-12-09 起恢復可攜式打包，但刻意放在本專案 `VAS_DWell/` 子目錄**之外**（跟 `..\Luxriot` 同層的

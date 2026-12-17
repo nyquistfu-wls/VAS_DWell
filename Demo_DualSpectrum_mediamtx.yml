@@ -1,0 +1,24 @@
+# Demo_DualSpectrum.py 啟動 MediaMTX 用的精簡設定：只開 RTSP (8554)，其他協定全關。
+# 程式會把 :8554 換成 Demo_DualSpectrum.json 的 rtsp_port，另存到 Demo_Output/mediamtx_run.yml 再啟動。
+logLevel: warn
+logDestinations: [stdout]
+
+api: false
+metrics: false
+pprof: false
+playback: false
+
+rtsp: true
+rtspTransports: [tcp, udp]
+rtspAddress: :8554
+rtpAddress: :8000
+rtcpAddress: :8001
+
+rtmp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+
+paths:
+  all_others:

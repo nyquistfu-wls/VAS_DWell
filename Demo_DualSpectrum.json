@@ -1,0 +1,32 @@
+{
+  "_說明": "Demo_DualSpectrum.py 專用設定檔，跟主程式 DWell.json 完全分開。thermal/visible 可寫絕對路徑或相對 video_dir 的檔名；*_zone 為正規化座標 (0~1)，省略=整個畫面；thermal_detector 可覆寫熱像偵測參數。",
+  "video_dir": "D:/Qsync/2026 WLS/2026 專案/114R269_114~115年周界安全系統增設長約/02 北門2/北門2 熱影像",
+  "fps": 8,
+  "source_fps": 30,
+  "rtsp_port": 8554,
+  "bitrate": "2M",
+  "loop": true,
+  "device": null,
+  "ffmpeg": null,
+  "alarm": {
+    "dwell_seconds": 3,
+    "cumulative_seconds": 5,
+    "cumulative_window_seconds": 60,
+    "occlusion_grace_seconds": 1,
+    "clear_seconds": 10
+  },
+  "cameras": [
+    {
+      "name": "C01",
+      "rtsp_path": "C01",
+      "thermal": "2026-12-17 14-54-11 北門2_C01_10.110.216 (2).avi",
+      "visible": "2026-12-17 14-54-11 北門2_C01_10.110.216.avi"
+    },
+    {
+      "name": "C04",
+      "rtsp_path": "C04",
+      "thermal": "2026-12-17 14-54-11 北門2_C04_10.110.216 (2).avi",
+      "visible": "2026-12-17 14-54-11 北門2_C04_10.110.216.avi"
+    }
+  ]
+}

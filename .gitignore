@@ -37,6 +37,10 @@ DWell.json
 IP_RTSP2.txt
 IP_RTSP_Thermal.txt
 
+# 示範程式 Demo_DualSpectrum.py 的執行期輸出，與第三方執行檔 (MediaMTX/ffmpeg，自行下載放進 tools/)
+Demo_Output/
+tools/
+
 # OS / 編輯器產生的雜項檔案
 .DS_Store
 Thumbs.db
